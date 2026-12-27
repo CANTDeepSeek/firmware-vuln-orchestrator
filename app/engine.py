@@ -2393,7 +2393,7 @@ class Engine:
         limit = int(len(json.dumps(context, ensure_ascii=False, indent=2)) * 1.2) + 4000
         res = llm.run_task(
             self.settings, "analysis.binary", "analysis", context, runner,
-            schema=llm.AnalysisOut, limit=limit,
+            schema=llm.LocalAnalysisOut, limit=limit,
             on_error=lambda error: self._llm_degraded(eid, str(error)),
             meta={"eid": eid, "taskId": str(row.get("id") or "")})
         if not isinstance(res, dict) or not isinstance(res.get("chains"), list):
@@ -2500,8 +2500,11 @@ class Engine:
                         context["idaSlices"] = sliced
             except Exception:
                 pass
+        g3_schema = (llm.LocalAnalysisOut
+                     if kind_prompt in ("analysis.binary", "analysis.trace")
+                     else llm.AnalysisOut)
         res = llm.run_task(
-            self.settings, kind_prompt, "analysis", context, runner, schema=llm.AnalysisOut,
+            self.settings, kind_prompt, "analysis", context, runner, schema=g3_schema,
             on_error=lambda error: self._llm_degraded(eid, str(error)),
             meta={"eid": eid, "taskId": str(row.get("id") or "")})
         if not isinstance(res, dict) or not isinstance(res.get("chains"), list):

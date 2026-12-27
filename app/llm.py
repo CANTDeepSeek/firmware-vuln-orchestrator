@@ -106,6 +106,23 @@ class AnalysisOut(BaseModel):
     confidence: str = ""
 
 
+class LocalChainOut(BaseModel):
+    """G3 精简 chain 输出：structured output 的 schema 也必须小，才真的省输出 token。"""
+    model_config = ConfigDict(extra="allow")
+    dedupKey: str = ""
+    status: str = ""
+    localAnalysis: dict[str, Any] = Field(default_factory=dict)
+    steps: list[StepOut] = Field(default_factory=list)
+    evidence: list[Any] = Field(default_factory=list)
+    notes: str = ""
+
+
+class LocalAnalysisOut(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    summary: str = ""
+    chains: list[LocalChainOut] = Field(default_factory=list)
+
+
 class BinaryPlanItem(BaseModel):
     model_config = ConfigDict(extra="allow")
     path: str = ""
