@@ -1,0 +1,41 @@
+.venv/
+__pycache__/
+*.pyc
+runs/
+data/
+*.sqlite
+*.db
+settings.json
+# 本地备份 / 分析产物 / 编辑器私有配置（不要进开源仓库）
+*.bak
+*.bak-*
+backups/
+web_legacy/
+.vscode/
+tmp_up.py
+_preview_system_analysis.md
+*.db-wal
+*.db-shm
+*.sqlite-wal
+*.sqlite-shm
+
+# 凭据 / 本地配置
+.env
+.env.*
+*.pem
+*.key
+
+# 运行日志 / 临时文件
+*.log
+*.tmp
+*.tmp.*
+
+# 根目录一次性开发脚本
+/_*.py
+
+# 工具缓存 / 系统文件
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.DS_Store
+Thumbs.db

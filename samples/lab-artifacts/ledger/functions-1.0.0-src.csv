@@ -1,0 +1,9 @@
+file,symbol,addr,size,bind,kind,calls_out,calls_in,callers,calls_imports,danger_calls,line,note
+source/portal/api.php,top-level,,,,-,php-script,,,,strpos|system|unserialize,"system,unserialize",3,"PHP 入口脚本无函数；L3 $file=$_GET[''file'']，L4 仅 strpos(''..'') 过滤，L5 system(''cat '' . $file)；L8 $sess=$_COOKIE[''sess'']，L9 unserialize($sess)"
+source/portal/backup.c,do_backup,,,global,func,,,,"getenv|strcpy|fopen|fclose",strcpy,6,"L8 char name[64]；L9 getenv(''QUERY_STRING'')；L12 strcpy(name,query) 无长度检查；L13 fopen(name,''w'')"
+source/portal/session.c,restore_session,,,global,func,,,,"getenv|is_allowed_cookie|unserialize",unserialize,8,"L10 getenv(''HTTP_COOKIE'')；L13 is_allowed_cookie(raw)；L15 unserialize(raw)；is_allowed_cookie 仅 L6 extern 声明，树内无定义"
+source/portal/upload.cgi,authenticated,,,static,func,,,,"getenv|strstr",,6,"L8 getenv(''HTTP_COOKIE'')；L9 仅判断 cookie 含字面量 session=；main(L41-47) 未调用此函数=死代码"
+source/portal/upload.cgi,run_tar,,,static,func,,,,snprintf|system,"system",12,"L14 char cmd[512]；L15 snprintf(''tar -xf %s -C /tmp/restore'', archive)；L16 system(cmd)"
+source/portal/upload.cgi,do_restore,,,global,func,,,,getenv|strstr|system,"system,strstr",19,"L21 getenv(''QUERY_STRING'')；L24 仅 strstr(path,''..'') 过滤；L28 run_tar(path)；本函数无任何鉴权调用"
+source/portal/upload.cgi,do_log,,,global,func,,,,getenv|sprintf|system,"sprintf,system",32,"L35 getenv(''HTTP_USER_AGENT'')；L36 sprintf(line,''echo ''%s'' >> /var/log/portal.log'',agent)；L37 system(line)；main 无参数时默认走此分支(L43-44)"
+source/portal/upload.cgi,main,,,global,func,,,,strcmp,"",41,"L43-44 argc<2 时 do_log()；L45-46 argv[1]=='restore' 时 do_restore()；未调用 authenticated()"

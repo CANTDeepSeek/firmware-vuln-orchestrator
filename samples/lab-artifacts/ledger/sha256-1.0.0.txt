@@ -1,0 +1,8 @@
+# DemoNAS LAB-1000 firmware 1.0.0 (synthetic fixture) — artifact integrity manifest
+# computed by env-prep-01 on host, algorithm sha256
+0f14f159098c8145ce1b381a9efa6c549109f06b5f914aefa9c6efb1c9d38ff8  README.md
+557a38c3f323193afaf3c7aca5510b9c838d49a5a9554351bda73cdc749f37b8  VERSION
+d11b4899627151862d4a0f1b4ce8df3be713c3f0c83f53155e3f2b9ee4383a90  source/portal/api.php
+bdc23d6f3056c33a1f9ac66989b90a169a7288756a73c1ab922dbf5d907f9636  source/portal/backup.c
+28db1ffe106b36f0f3ce4eb3ef427bbcb75a514c96d3f9c51e89cd20a4a26a10  source/portal/session.c
+e3da8ce23d643f60a41c3f69278ac0d7025ed5646884fccc19aa312fd01d7624  source/portal/upload.cgi

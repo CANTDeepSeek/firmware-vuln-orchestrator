@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>Oracle 控制台 · LangGraph 漏洞分析 Agent</title>
+  <link rel="stylesheet" href="console.css?v=14">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <div class="brand-text">
+        <h1>Oracle 控制台</h1>
+        <p>LangGraph 漏洞分析 Agent</p>
+      </div>
+    </div>
+    <div class="top-actions">
+      <button id="token-badge" class="token-pill" type="button" title="模型 token 消耗（点击查看明细）">Token …</button>
+      <span id="runtime-badge" class="pill muted">运行时 …</span>
+      <button id="settings-btn" class="btn ghost" type="button">设置</button>
+      <button id="theme-btn" class="btn ghost" type="button" title="切换明暗主题">主题</button>
+      <button id="refresh-btn" class="btn ghost" type="button">刷新</button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="side-head">
+        <h2>分析目标</h2>
+        <button id="new-target-btn" class="btn small primary" type="button">新建目标</button>
+      </div>
+      <form id="target-form" class="form-card" hidden>
+        <label>品牌 <span class="req">*</span>
+          <input name="brand" required autocomplete="off" placeholder="如 ASUSTOR">
+        </label>
+        <div class="form-row">
+          <label>型号
+            <input name="model" autocomplete="off" placeholder="如 AS6704T">
+          </label>
+          <label>版本
+            <input name="version" autocomplete="off" placeholder="如 ADM 4.0.5">
+          </label>
+        </div>
+        <label>制品目录
+          <input name="artifactsDir" autocomplete="off" placeholder="固件/源码/情报所在目录">
+        </label>
+        <label>二进制路径（可选）
+          <input name="binaryPath" autocomplete="off" placeholder="单个待分析二进制">
+        </label>
+        <label>备注
+          <input name="notes" autocomplete="off" placeholder="可选">
+        </label>
+        <div class="form-actions">
+          <button class="btn primary small" type="submit">创建目标</button>
+          <button class="btn ghost small" type="button" id="close-target-form">取消</button>
+        </div>
+      </form>
+      <div id="target-list" class="target-list"></div>
+
+      <div class="side-head" style="margin-top:20px">
+        <h2>运行记录</h2>
+      </div>
+      <div class="run-create">
+        <select id="run-mode" class="select" aria-label="推进模式">
+          <option value="auto">auto · 关卡自动推进</option>
+          <option value="manual">manual · 每关等人工确认</option>
+        </select>
+        <button id="new-run-btn" class="btn primary small" type="button">新建并启动</button>
+      </div>
+      <div id="run-list" class="run-list"></div>
+    </aside>
+
+    <main class="main">
+      <div id="empty-state" class="empty">
+        <div class="empty-title">还没有选中的运行</div>
+        <div class="empty-sub">左侧选择目标，选好模式后点“新建并启动”。没有目标就先“新建目标”。</div>
+      </div>
+
+      <div id="workspace" hidden>
+        <div id="status-bar" class="status-bar"></div>
+        <nav id="tabs" class="tabs" aria-label="视图"></nav>
+        <section id="panel" class="panel" tabindex="-1"></section>
+      </div>
+    </main>
+  </div>
+
+  <div id="modal" class="modal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <div class="modal-head">
+        <h3 id="modal-title">设置</h3>
+        <button class="btn ghost small" id="modal-close" type="button">关闭</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" hidden></div>
+  <script src="console.js?v=14" defer></script>
+</body>
+</html>
