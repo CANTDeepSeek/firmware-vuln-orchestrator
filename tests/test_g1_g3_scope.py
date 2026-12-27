@@ -175,6 +175,81 @@ def case_g3_g6_scope(chk: Checker) -> None:
                "G6 prompt: 必须分析边界请求侧的过滤/长度限制")
         schema = prompts.schema_for("analysis.trace")
         chk.ok("localAnalysis" in schema, "G3 schema: output contract 含 localAnalysis")
+        chk.ok("codeReview" not in schema and "escalation" not in schema,
+               "G3 schema: 已删掉无消费者的 codeReview/escalation 等字段")
+        chk.ok("批量模式" in p40 and "batchSlices" in p40,
+               "G3 prompt: 覆盖 batch/batchSlices 批量输出契约")
+    finally:
+        cleanup(work)
+
+
+def case_g3_prefilter_and_batches(chk: Checker) -> None:
+    work = tempfile.mkdtemp(prefix="g13-prefilter-")
+    try:
+        from app import g3_prefilter
+        def row(ea, imp, n=0):
+            return {"id": f"chn_{ea:x}_{imp}_{n}", "title": f"{imp}() ← sub_{ea:X}",
+                    "dedup_key": f"ida:httpd:0x{ea:x}:{imp}:0x{ea:x}"}
+        facts = {"functions": [
+            {"name": "sub_100", "ea": "0x100", "pseudocode":
+             'char s[64];\nmemcpy(s, src, 4);'},
+            {"name": "sub_200", "ea": "0x200", "pseudocode":
+             'char s[4];\nmemcpy(s, src, 8);'},
+            {"name": "sub_300", "ea": "0x300", "pseudocode":
+             'char s[64];\nstrcpy(s, "abc");'},
+            {"name": "sub_400", "ea": "0x400", "pseudocode":
+             'char s[64];\nsprintf(s, "abc");'},
+            {"name": "sub_500", "ea": "0x500", "pseudocode":
+             'char s[64];\nsprintf(s, "%s", a1);'},
+            {"name": "sub_600", "ea": "0x600", "pseudocode":
+             'char s[4];\nmemcpy(s, src, 4);\nmemcpy(s, src, 8);'},
+            {"name": "sub_700", "ea": "0x700", "pseudocode":
+             'memcpy(a1, src, 4);'},
+        ]}
+        chk.ok(g3_prefilter.obvious_safe(facts, row(0x100, "memcpy")) is not None,
+               "G3 prefilter: 常量长度 memcpy(s,4), s[64] → rule-safe")
+        chk.ok(g3_prefilter.obvious_safe(facts, row(0x200, "memcpy")) is None,
+               "G3 prefilter: memcpy(s,8) 对 s[4] 不能判安全 → 送 LLM")
+        chk.ok(g3_prefilter.obvious_safe(facts, row(0x300, "strcpy")) is not None,
+               "G3 prefilter: 短字面量 strcpy → safe")
+        chk.ok(g3_prefilter.obvious_safe(facts, row(0x400, "sprintf")) is not None,
+               "G3 prefilter: 无 % 的固定 sprintf → safe")
+        chk.ok(g3_prefilter.obvious_safe(facts, row(0x500, "sprintf")) is None,
+               "G3 prefilter: sprintf %s 不预筛 → 送 LLM")
+        chk.ok(g3_prefilter.obvious_safe(facts, row(0x600, "memcpy")) is None,
+               "G3 prefilter: 同函数有任一处 memcpy 不安全 → 不整函数跳过")
+        chk.ok(g3_prefilter.obvious_safe(facts, row(0x700, "memcpy")) is None,
+               "G3 prefilter: 目标是指针参数未知大小 → 不预筛")
+
+        # 按函数分桶 + 邻接合并：0x100 的 2 条 + caller 0x800 的 2 条 → 4 条一批；
+        # 远房 0x900 的 1 条自己一批。
+        facts["functions"] += [
+            {"name": "sub_800", "ea": "0x800", "callers": ["0x100"],
+             "pseudocode": "char x[16];\nstrcpy(x, a1);"},
+            {"name": "sub_900", "ea": "0x900", "pseudocode": "char y[16];\nstrcpy(y, a1);"},
+        ]
+        folder = os.path.join(work, "runs", "e", "ida", "httpd")
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "ida-facts.json"), "w", encoding="utf-8") as fh:
+            json.dump(facts, fh, ensure_ascii=False)
+        eng = Engine.__new__(Engine)
+        eng.runs_dir = os.path.join(work, "runs")
+        rows = [row(0x100, "memcpy", 0), row(0x100, "strcpy", 0),
+                row(0x800, "memcpy", 0), row(0x800, "strcpy", 0),
+                row(0x900, "strcpy", 0)]
+        batches = eng._plan_g3_batches("e", rows)
+        sizes = sorted(len(b) for b in batches)
+        chk.ok(sizes == [1, 4],
+               f"G3 batch: 同函数 + 相邻函数合并 → 4 条一批（实际 {sizes}）")
+        chk.ok(any(len(b) == 1 and b[0]["dedup_key"].split(":")[2] == "0x900" for b in batches),
+               "G3 batch: 不相邻的单条候选保持单条")
+        chk.ok(all(len(b) <= 6 for b in batches), "G3 batch: 每批 ≤6")
+        rows2 = [row(0x100, "memcpy", i) for i in range(7)]
+        rows2 = [dict(r, dedup_key=r["dedup_key"].replace(":0x100:", f":0x100:{i}:"))
+                 for i, r in enumerate(rows2)]
+        batches2 = eng._plan_g3_batches("e", rows2)
+        chk.ok(max(len(b) for b in batches2) <= 6 and sum(len(b) for b in batches2) == 7,
+               "G3 batch: 同函数超过 6 条会拆批（≤6）")
     finally:
         cleanup(work)
 
@@ -184,6 +259,7 @@ def main() -> int:
     case_g1_candidate_coverage(chk)
     case_g3_local_contract(chk)
     case_g3_g6_scope(chk)
+    case_g3_prefilter_and_batches(chk)
     return chk.finish()
 
 

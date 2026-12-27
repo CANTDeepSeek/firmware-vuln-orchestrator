@@ -137,7 +137,12 @@ def _paths_up(functions: list[dict], by_ea: dict, name: str, depth: int = 4,
 
 
 def _caller_pseudocode(facts: dict, caller: str) -> tuple[str, str]:
-    """从 dangerous[].callers 中取该函数的伪代码与调用地址。"""
+    """取函数的伪代码与调用地址。
+
+    先看 dangerous[].callers（带准确 callEa）；G1 现在还会从伪代码/asm 扫描
+    生成真实调用者（如 sub_4EC58），这些没有出现在 dangerous[].callers 里，
+    必须回退到 functions[] 的 pseudocode，否则 G3 会收到空伪代码。
+    """
     key = (caller or "").lower()
     best = ("", "")
     best_len = -1
@@ -149,6 +154,14 @@ def _caller_pseudocode(facts: dict, caller: str) -> tuple[str, str]:
             if len(pseudo) > best_len:
                 best_len = len(pseudo)
                 best = (pseudo, str(item.get("callEa") or item.get("funcEa") or ""))
+    if not best[0]:
+        for item in facts.get("functions") or []:
+            if str(item.get("name") or "").lower() != key:
+                continue
+            pseudo = str(item.get("pseudocode") or "")
+            if pseudo:
+                best = (pseudo, str(item.get("ea") or ""))
+                break
     return best
 
 

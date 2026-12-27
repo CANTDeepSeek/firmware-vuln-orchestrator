@@ -23,7 +23,7 @@ import time
 import traceback
 
 from . import artifacts as artifacts_mod
-from . import guards, heuristics, ida_slices, ida_verify, llm, report as report_mod, scan
+from . import g3_prefilter, guards, heuristics, ida_slices, ida_verify, llm, report as report_mod, scan
 from .domain import (
     APP_NAME, APP_VERSION, CAP_RULES, CHAIN_STATUS_LABEL, GATES, GATE_BY_ID,
     PHASE_LABEL, PHASES, TASK_KIND_LABEL, dump_json, new_id, now_iso, parse_json,
@@ -941,6 +941,116 @@ class Engine:
     def _chain_key(self, row: dict) -> str:
         return str(row.get("dedup_key") or row.get("id") or "")
 
+    def _g3_prefilter_pending(self, eid: str, rows: list[dict]) -> list[dict]:
+        """廉价规则预筛：明显安全（常量长度等）的候选不送 LLM。
+
+        只把“局部能证明写不坏”的候选标记为 local_safe，写入 local_analysis，
+        其余原样返回给批处理。规则保守：靠不住的都留给 LLM（见 g3_prefilter.py）。
+        """
+        out: list[dict] = []
+        facts_cache: dict[str, dict] = {}
+        for row in rows:
+            dk = str(row.get("dedup_key") or "")
+            slug = ida_slices.slug_from_key(dk) if dk.startswith("ida:") else ""
+            if not slug:
+                out.append(row)
+                continue
+            if slug not in facts_cache:
+                facts_cache[slug] = ida_slices.find_facts(self.runs_dir, eid, slug) or {}
+            verdict = g3_prefilter.obvious_safe(facts_cache[slug], row)
+            if not verdict:
+                out.append(row)
+                continue
+            local = {
+                "verdict": "local_safe",
+                "summary": str(verdict.get("reason") or "")[:800],
+                "buffer": "",
+                "lengthCheck": str(verdict.get("reason") or "")[:400],
+                "pendingExternalInputs": [],
+                "evidence": list(verdict.get("evidence") or [])[:5],
+                "localCallChain": [],
+            }
+            self.db.update("chains", row["id"], {
+                "analysis_by": "rule-prefilter",
+                "local_analysis": local,
+                "notes": ("规则预筛（未调 LLM）：" + str(verdict.get("reason") or ""))[:2000],
+                "updated_at": now_iso(),
+            }, json_fields=("local_analysis",))
+        return out
+
+    def _plan_g3_batches(self, eid: str, rows: list[dict], max_batch: int = 6,
+                         min_batch: int = 4) -> list[list[dict]]:
+        """G3 打包：按 (slug, funcEa) 分桶，不足 min_batch 时合并调用关系相邻的函数。
+
+        分桶依据来自 dedup_key: ida:<slug>:<funcEa>:<import>:<callEa>。
+        相邻 = callers/callees 或 tableReaders 的间接边（同一二进制内）。
+        每批最多 max_batch 条（默认 6），避免上下文过长/模型漏项。
+        """
+        from collections import defaultdict
+        buckets: dict[tuple[str, str], list[dict]] = {}
+        for row in rows:
+            dk = str(row.get("dedup_key") or "")
+            parts = dk.split(":")
+            if len(parts) >= 5 and parts[0] == "ida":
+                key = (parts[1], parts[2].lower())
+            else:
+                key = ("_", str(row.get("id") or ""))
+            buckets.setdefault(key, []).append(row)
+        if not buckets:
+            return []
+        # 同二进制候选函数之间的无向邻接（callers ↔ callee、表读者 ↔ 登记函数）
+        adj: dict[tuple[str, str], set[tuple[str, str]]] = defaultdict(set)
+        by_slug: dict[str, set[str]] = defaultdict(set)
+        for slug, ea in buckets:
+            if slug != "_":
+                by_slug[slug].add(ea)
+        for slug, eas in by_slug.items():
+            facts = ida_slices.find_facts(self.runs_dir, eid, slug) or {}
+            for fn in facts.get("functions") or []:
+                fea = str(fn.get("ea") or "").lower()
+                fkey = (slug, fea)
+                for caller in fn.get("callers") or []:
+                    ckey = (slug, str(caller).lower())
+                    if ckey in buckets:
+                        adj[fkey].add(ckey)
+                        adj[ckey].add(fkey)
+                for reader in fn.get("tableReaders") or []:
+                    if not isinstance(reader, dict):
+                        continue
+                    rkey = (slug, str(reader.get("funcEa") or "").lower())
+                    if rkey in buckets:
+                        adj[fkey].add(rkey)
+                        adj[rkey].add(fkey)
+        remaining = {k: list(v) for k, v in buckets.items()}
+        batches: list[list[dict]] = []
+        order = sorted(buckets, key=lambda k: (-len(buckets[k]), str(k)))
+        for key in order:
+            if key not in remaining:
+                continue
+            batch = list(remaining.pop(key))
+            if len(batch) > max_batch:
+                batches.extend(batch[i:i + max_batch]
+                               for i in range(0, len(batch), max_batch))
+                continue
+            batch_keys = [key]
+            while len(batch) < min_batch:
+                cands: set[tuple[str, str]] = set()
+                for bk in batch_keys:
+                    for nk in adj.get(bk, ()):
+                        if nk in remaining and len(batch) + len(remaining[nk]) <= max_batch:
+                            cands.add(nk)
+                if not cands:
+                    break
+                pick = max(cands, key=lambda nk: (len(remaining[nk]), str(nk)))
+                batch.extend(remaining.pop(pick))
+                batch_keys.append(pick)
+            if len(batch) > max_batch:
+                batches.extend(batch[i:i + max_batch]
+                               for i in range(0, len(batch), max_batch))
+            else:
+                batches.append(batch)
+        return batches
+
     def ensure_phase_tasks(self, eid: str, phase: str) -> int:
         """按阶段补齐应存在的任务（幂等）。返回本次新建数量。
 
@@ -1104,6 +1214,7 @@ class Engine:
             self._import_ledger_functions(eid)
             chains = self.db.query(
                 "SELECT * FROM chains WHERE engagement_id = ? ORDER BY created_at", (eid,))
+            ida_pending: list[dict] = []
             for row in chains:
                 if str(row.get("status") or "") == "duplicate":
                     continue
@@ -1120,10 +1231,32 @@ class Engine:
                     kind = "analysis.verify"
                 else:
                     kind = "analysis.trace"
+                if kind == "analysis.binary":
+                    ida_pending.append(row)
+                    continue
                 add({"kind": kind, "priority": 78, "dedupKey": f"analysis:{key}",
                      "payload": {"chainId": row["id"]},
                      "title": f"追踪：{str(row.get('title') or '')[:80]}",
                      "brief": "逐跳复核入口可达性、参数可控性、过滤绕过与汇点执行"})
+            # G3: cheap rule prefilter + batch 2..6 candidates per model call.
+            if ida_pending:
+                remaining = self._g3_prefilter_pending(eid, ida_pending)
+                for batch in self._plan_g3_batches(eid, remaining):
+                    if len(batch) == 1:
+                        row0 = batch[0]
+                        add({"kind": "analysis.binary", "priority": 78,
+                             "dedupKey": f"analysis:{self._chain_key(row0)}",
+                             "payload": {"chainId": row0["id"]},
+                             "title": f"追踪：{str(row0.get('title') or '')[:80]}",
+                             "brief": "单条候选：按 40-analysis 做本文件局部判定"})
+                        continue
+                    ids = [str(r["id"]) for r in batch]
+                    sig = hashlib.sha1("|".join(sorted(ids)).encode("utf-8")).hexdigest()[:16]
+                    add({"kind": "analysis.binary", "priority": 78,
+                         "dedupKey": f"analysis:batch:{sig}",
+                         "payload": {"chainIds": ids},
+                         "title": f"批量分析 {len(batch)} 条：{str(batch[0].get('title') or '')[:64]}",
+                         "brief": "同函数 / 相邻函数合并的一批候选；逐条独立做本文件局部判定，输出每条的 dedupKey + localAnalysis"})
             # 深链拆分（有调用图 xrefs 台账时，一次性）
             if not self._config(eid).get("deepSeeded"):
                 self._deep_seed_tasks(eid)
@@ -2197,6 +2330,120 @@ class Engine:
         return {"summary": f"已登记入口：{entry[:100]}", "findings": [finding]}
 
     # ------------------------------------------------------------------ 分析 handlers
+    def _h_analysis_batch(self, eid: str, row: dict, payload: dict) -> dict:
+        """G3 批量分析：2~6 条候选同函数/相邻函数合并，一次模型调用。
+
+        每条候选仍独立判定（独立 localAnalysis / dedupKey），只是共享系统提示
+        与同一函数的 idaSlice，减少重复的输入开销。
+        """
+        ids = [str(x) for x in (payload.get("chainIds") or []) if x]
+        chain_rows: list[dict] = []
+        for cid in ids:
+            cr = self.db.one(
+                "SELECT * FROM chains WHERE id = ? AND engagement_id = ?", (cid, eid))
+            if cr:
+                chain_rows.append(cr)
+        if not chain_rows:
+            return {"summary": "批量分析：链不存在或已删除", "chains": []}
+
+        sv = self._survey(eid)
+        target = self._target(eid)
+        items: list[dict] = []
+        slices: dict[str, dict] = {}
+        for cr in chain_rows:
+            chain = self._chain_view(cr)
+            dk = str(chain.get("dedupKey") or "")
+            parts = dk.split(":")
+            slug = ida_slices.slug_from_key(dk) if dk.startswith("ida:") else ""
+            func_ea = parts[2].lower() if len(parts) >= 5 and parts[0] == "ida" else str(cr["id"])
+            skey = f"{slug}:{func_ea}" if slug else f"single:{cr['id']}"
+            if skey not in slices:
+                try:
+                    facts = ida_slices.find_facts(self.runs_dir, eid, slug) if slug else {}
+                    slices[skey] = (ida_slices.slice_chain(facts, chain)
+                                    if facts else {})
+                except Exception:  # noqa: BLE001 - 缺切片也要把候选送进模型
+                    slices[skey] = {}
+            items.append({
+                "chainId": chain.get("id"), "dedupKey": dk,
+                "title": chain.get("title"), "sink": chain.get("sink"),
+                "entryPoint": chain.get("entryPoint"), "source": chain.get("source"),
+                "steps": chain.get("steps"), "evidence": chain.get("evidence"),
+                "notes": chain.get("notes"), "confidence": chain.get("confidence"),
+                "sliceKey": skey,
+            })
+        context = {
+            "kind": "analysis.binary", "phase": "analysis",
+            "target": {k: target.get(k) for k in ("brand", "model", "version", "notes")},
+            "batch": items, "batchSlices": slices,
+        }
+
+        def runner() -> dict:
+            out_chains: list[dict] = []
+            for cr in chain_rows:
+                one = heuristics.analysis_binary(
+                    sv, target, self._chain_view(cr), "analysis-01")
+                for ent in one.get("chains") or []:
+                    ent["analysisBy"] = "analysis-01"
+                    out_chains.append(ent)
+            return {"summary": f"批量分析 {len(chain_rows)} 条（规则兜底）",
+                    "chains": out_chains}
+
+        # 批量上下文大小按实际内容给足，避免 fit_context 把 batchSlices 截成 preview。
+        limit = int(len(json.dumps(context, ensure_ascii=False, indent=2)) * 1.2) + 4000
+        res = llm.run_task(
+            self.settings, "analysis.binary", "analysis", context, runner,
+            schema=llm.AnalysisOut, limit=limit,
+            on_error=lambda error: self._llm_degraded(eid, str(error)),
+            meta={"eid": eid, "taskId": str(row.get("id") or "")})
+        if not isinstance(res, dict) or not isinstance(res.get("chains"), list):
+            res = runner()
+        entries = [e for e in (res.get("chains") or []) if isinstance(e, dict)]
+        by_dedup: dict[str, dict] = {}
+        by_id: dict[str, dict] = {}
+        for ent in entries:
+            if ent.get("dedupKey"):
+                by_dedup[str(ent["dedupKey"])] = ent
+            if ent.get("id"):
+                by_id[str(ent["id"])] = ent
+        for cr in chain_rows:
+            chain = self._chain_view(cr)
+            ent = by_dedup.get(str(chain.get("dedupKey") or "")) or by_id.get(cr["id"])
+            if not isinstance(ent, dict):
+                # 模型漏了这条：只给它本人规则兜底，不拖累同批其它结果。
+                fb = heuristics.analysis_binary(sv, target, chain, "analysis-01")
+                ent = dict((fb.get("chains") or [{}])[0] or {})
+                ent["analysisBy"] = "analysis-01"
+                ent["notes"] = (str(ent.get("notes") or "") +
+                                "（批量输出缺这条，规则兜底）")[:2000]
+            upd: dict = {"updated_at": now_iso()}
+            local = normalize_local_analysis(ent)
+            if local:
+                upd["local_analysis"] = local
+            if ent.get("steps"):
+                upd["steps"] = ent["steps"]
+            if ent.get("evidence") is not None:
+                upd["evidence"] = ent["evidence"]
+            if ent.get("emulation"):
+                upd["emulation"] = ent["emulation"]
+            status = ent.get("status")
+            if status in ("candidate", "verified", "verified-static", "rejected",
+                          "infeasible", "patched"):
+                upd["status"] = status
+            if ent.get("notes") is not None:
+                upd["notes"] = str(ent.get("notes") or "")[:2000]
+            upd["analysis_by"] = str(ent.get("analysisBy") or "analysis-01")
+            self.db.update("chains", cr["id"], upd,
+                           json_fields=("steps", "evidence", "emulation", "local_analysis"))
+            final_steps = upd.get("steps") or chain.get("steps") or []
+            for step in final_steps:
+                if isinstance(step, dict) and step.get("fn") and step.get("file"):
+                    self.db.execute(
+                        "UPDATE functions SET status = 'analyzed', updated_at = ? "
+                        "WHERE engagement_id = ? AND name = ?",
+                        (now_iso(), eid, str(step["fn"])))
+        return res
+
     def _h_analysis(self, eid: str, row: dict) -> dict:
         """【分析单 handler —— 本项目"模型真正干活"最典型的一处】
 
@@ -2215,6 +2462,8 @@ class Engine:
              把链里涉及的函数标成 analyzed。
         """
         payload = parse_json(row.get("payload"), {}) or {}
+        if payload.get("chainIds"):
+            return self._h_analysis_batch(eid, row, payload)
         if payload.get("depthPath"):
             return self._h_deep_task(eid, row, payload)
         chain_id = str(payload.get("chainId") or "").strip()

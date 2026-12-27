@@ -184,16 +184,26 @@ def schema_for(kind: str) -> str:
             "confidence": "low|medium|high",
         }, ensure_ascii=False, indent=2)
     if kind in ("analysis.binary", "analysis.trace", "analysis.fix"):
-        # G3 局部分析：要求 chains[] 带 localAnalysis（G6 只做跨边界外部可控性）。
-        return SCHEMA_COMMON.replace(
-            '"chains": [{"dedupKey":',
-            '"chains": [{"localAnalysis": {"verdict": "local_triggerable|needs_external_input|local_safe|unknown", '
-            '"summary": "", "buffer": "", "lengthCheck": "", '
-            '"localCallChain": [{"fn": "", "file": "", "line": 0, "note": ""}], '
-            '"pendingExternalInputs": [{"name": "", "origin": "", "evidence": []}], '
-            '"evidence": []}, "dedupKey":',
-            1,
-        )
+        # G3 精简输出契约：只保留引擎会落库/ G6 会用的字段，减少无用输出 token。
+        # 批量模式也用它：chains[] 一条输入对应一条输出。
+        return json.dumps({
+            "summary": "本地结论（<=100字）",
+            "chains": [{
+                "dedupKey": "原样沿用",
+                "status": "candidate|infeasible|rejected",
+                "localAnalysis": {
+                    "verdict": "local_triggerable|needs_external_input|local_safe|unknown",
+                    "summary": "<=120字", "buffer": "", "lengthCheck": "",
+                    "localCallChain": [{"fn": "", "file": "", "line": 0, "note": "<=60字"}],
+                    "pendingExternalInputs": [{"name": "", "origin": ""}],
+                    "evidence": ["逐字原文，最多2条"],
+                },
+                "steps": [{"seq": 0, "kind": "input|propagate|filter|sink",
+                           "fn": "", "file": "", "line": 0, "note": "<=80字"}],
+                "evidence": ["逐字原文，最多4条"],
+                "notes": "<=120字",
+            }],
+        }, ensure_ascii=False, indent=2)
     if kind == "commander.review":
         # 指挥官值守必须给"决策"，不是只报数字：派什么活 / 推进哪个关卡 / 收什么口
         return json.dumps({

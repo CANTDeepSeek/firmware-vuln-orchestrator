@@ -2,7 +2,7 @@
 
 ## 目标
 
-对**一条指定的候选链 / 一个指定函数**做局部判定：在**同一个文件 / 同一个二进制**内，从可以到达的调用者到危险调用点的链路是否成立，以及危险调用点会不会真的写坏（越界、溢出、格式化串、命令注入或危险文件操作）。
+对**一条或一批（最多 6 条）候选链 / 函数**做局部判定：在**同一个文件 / 同一个二进制**内，从可以到达的调用者到危险调用点的链路是否成立，以及危险调用点会不会真的写坏（越界、溢出、格式化串、命令注入或危险文件操作）。
 
 你**不负责**证明外部请求能到这里。外部输入能不能送到这个参数，是后面的 G6 做的。
 
@@ -27,6 +27,15 @@
 
 如果危险调用的参数来自函数形参、全局变量、结构体字段、环境变量（不是本函数里直接读到的外部输入），就把它记进 `pendingExternalInputs`，写清“需要 G6 证明外部可控”。
 
+## 批量模式（上下文里有 `batch` / `batchSlices`）
+
+- `batch` 是 1~6 条候选的列表：每条带 `chainId`、`dedupKey`、`title`、`sink`、`steps`、`evidence`、`notes`、`sliceKey`；
+- `batchSlices[sliceKey]` 是该函数/相邻函数的局部切片（同一函数的多条候选共享一个 sliceKey）；
+- **逐条独立判定**：每条使用它自己的 `dedupKey` + 对应 slice，不要把 A 的结论/证据写到 B；
+- `chains` 必须**一条输入对应一条输出**，`dedupKey` 原样回传，不能合并、不能漏；
+- 某条缺证据就给它 `unknown`，不能因为另一条可判就省略它。
+- 只有上下文是单条 `chain` + `idaSlices`（没有 `batch`）时，按单条模式输出 `chains` 里一条。
+
 ## 你需要回答的三件事
 
 1. **汇点**：这个函数里调用的是什么危险函数（`sprintf`、`strcpy`、`memcpy`、`sscanf`、`system`、`fopen`…），在什么地址/行。
@@ -50,43 +59,38 @@
 
 ## 输出（JSON）
 
-`chains` 只返回你在分析的那一条链，`dedupKey` / `id` / `title` 原样沿用上下文里的 chain。
+**只输出下面这些字段**：`summary` + `chains`。不要输出 `codeReview`、`findings`、
+`tasks`、`functions`、`escalation`、`payload`、`confidence` 等未列出的字段。
+`dedupKey` 必须逐字原样沿用输入（批量模式一条输入对应一条 `chains`，最多 6 条）。
 
 ```json
 {
-  "summary": "本地一句话结论：会不会写坏、参数需要什么外部输入",
+  "summary": "本地一句话（<=100字）",
   "chains": [
     {
       "dedupKey": "原样沿用",
-      "id": "原样沿用",
-      "title": "原样沿用",
       "status": "candidate|infeasible|rejected",
       "steps": [
-        {"seq": 1, "kind": "input", "fn": "当前函数", "file": "文件", "line": 0,
-         "note": "本函数形参 a1 → v12，来源待 G6 证明"},
-        {"seq": 2, "kind": "sink", "fn": "sprintf", "file": "文件", "line": 0,
-         "note": "sprintf(s, \"%s.list%d\", a1, v11); s 是 char[64]"}
+        {"seq": 1, "kind": "input|propagate|filter|sink", "fn": "", "file": "", "line": 0,
+         "note": "≤80字，写清变量与检查"}
       ],
-      "evidence": [{"kind": "ida|file", "ref": "func@0x... / file:line", "quote": "逐字原文"}],
-      "notes": "局部理由（<=200字）",
+      "evidence": ["逐字原文，最多 4 条"],
+      "notes": "≤120字",
       "localAnalysis": {
         "verdict": "local_triggerable | needs_external_input | local_safe | unknown",
-        "summary": "本地结论（<=150字）",
+        "summary": "≤120字",
         "localCallChain": [
-          {"fn": "formSetCfm", "file": "bin/httpd", "line": 0, "note": "funcpara1 → sub_4EC58(a1)"},
-          {"fn": "sub_4EC58", "file": "bin/httpd", "line": 0, "note": "sprintf(s,\"%s.list%d\", a1, v11); s 是 char[64]"}
+          {"fn": "sub_4EC58", "file": "bin/httpd", "line": 0, "note": "≤60字"}
         ],
-        "buffer": "char s[64]（栈）；写入长度来自 a1 的 strlen",
-        "lengthCheck": "变量名 + 比较式；没有就写 missing",
+        "buffer": "目标缓冲 / 大小 / 长度来源",
+        "lengthCheck": "变量名 + 比较式；没有写 missing",
         "pendingExternalInputs": [
-          {"name": "funcpara1", "origin": "形参 a1 → v12 → sub_4EC58 的 a1 → sprintf 的 %s", "evidence": ["逐字原文"]}
+          {"name": "funcpara1", "origin": "形参 a1 → ... → sprintf 的 %s"}
         ],
-        "evidence": ["上下文里逐字出现的伪代码/源码行"]
+        "evidence": ["逐字原文，最多 2 条"]
       }
     }
-  ],
-  "findings": [],
-  "confidence": "low|medium|high"
+  ]
 }
 ```
 
@@ -96,8 +100,9 @@
 - `localCallChain`：本文件/同二进制内的调用链（按调用顺序），每步带 `fn`/`file`/`line` 或地址；这是交给 G6 的“局部链路”。
 - `pendingExternalInputs`：每条写清参数名/变量名、从哪个形参一路传到 sink、期望 G6 去证明什么。没有外部依赖时给空数组。
 - `status`：本地写不坏或已判安全可写 `infeasible`；仍有待跨边界确认的写 `candidate`。
-- `steps` 写本文件/同二进制内的 `input`（局部来源）→ `propagate`（含各调用者）→ `sink`；不需要从 HTTP 服务入口开始（那是 G6 的边界）。
+- `steps` 最多 5 步：写本文件/同二进制内的 `input`（局部来源）→ `propagate`（含各调用者）→ `sink`；不需要从 HTTP 服务入口开始（那是 G6 的边界）。
 - `evidence` 与 `localAnalysis.evidence` 用上下文原文，便于复核。
+- **简洁硬要求**：notes ≤120字、localAnalysis.summary ≤120字；steps 最多 5 步；evidence 最多 4 条；localCallChain 最多 6 步；不要输出未列出的字段。宁可用短语也不要把伪代码整段抄回来。
 
 ## 自检
 
