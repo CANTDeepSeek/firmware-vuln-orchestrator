@@ -159,7 +159,7 @@ def schema_for(kind: str) -> str:
             "callChain": [{"id": "H1", "from": "", "to": "", "kind": "route|call|data|filter|auth|sink",
                            "status": "proven|open|broken", "evidence": ["逐字原文"], "why": ""}],
             "openQuestions": [{"id": "Q1", "text": "尚缺什么证据", "status": "open|blocked", "links": ["H1"]}],
-            "probes": [{"op": "read_file|grep|ida_func|ida_xrefs|list_funcs|elf_refs",
+            "probes": [{"op": "read_file|grep|ida_func|ida_xrefs|list_funcs|elf_refs|read_evidence",
                          "args": {}, "for": "Q1", "why": "这个探针补哪条边/哪个指标"}],
             "newLeads": [{"title": "新线索（可选）", "fn": "", "ea": "0x...", "why": "", "evidence": ["逐字原文"]}],
             "done": False,

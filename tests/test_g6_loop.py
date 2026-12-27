@@ -423,6 +423,9 @@ def case_g6_state_contract(chk: Checker) -> None:
            and pub["state"]["openQuestions"][0]["id"] == "Q1"
            and "openGaps" not in pub,
            "G6 state: _loop_public 只带结构化 metrics/callChain/openQuestions")
+    chk.ok([x["probeId"] for x in pub.get("evidenceIndex") or []] == ["p1", "p2"]
+           and (pub["evidenceIndex"][0].get("excerpt") or "") == "old",
+           "G6 state: evidenceIndex 带所有旧 probeId/摘录（不再只剩上轮）")
     rec = ida_verify._recent_results(loop)
     chk.ok([x["probeId"] for x in rec] == ["p2"],
            "G6 state: 下一轮只带 lastProbeIds 的原文（旧轮结果不重发）")

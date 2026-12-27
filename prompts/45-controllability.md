@@ -34,6 +34,7 @@ G3 已经判断本地代码会不会写坏（`chain.localAnalysis`）。你只�
   - `callChain`：目前从外部到 sink 的调用链（每条边有 id / status / evidence）；
   - `openQuestions`：尚未解决的问题（已解决的已经从列表里移除）；
 - `probeResults`：**上一轮**探针返回的原文（不是全部历史）；
+- `loop.evidenceIndex`：**所有早期探针的证据卡**（probeId、op/args、status、≤400字摘录）。下一轮先看它：已经查过的结果就在里面，别因为 `probeResults` 只剩上一轮就以为没查过；需要全文用 `read_evidence` 取回；
 - `newLeads` / `tried`：新线索与已试过的探针；
 - `closure`、`idaSlices`/`sourceSlices`、`webEntry`：初始材料，是起点不是上限。
 
@@ -103,6 +104,7 @@ G3 已经判断本地代码会不会写坏（`chain.localAnalysis`）。你只�
 - `read_file`：`{"path":"etc_ro/nginx/nginx.conf","start":1,"end":80}`（≤80 行）；
 - `grep`：`{"pattern":"...","scope":"rootfs|docroot|rootfs 内相对目录"}`；
 - `elf_refs`：`{"name":"lighttpd"}`。
+- `read_evidence`：`{"probeId":"p7"}` 按 id 取回更早探针的**全文**（不是重新问 IDA）。只在证据卡摘录不够用时使用。
 
 每轮最多 `loop.maxProbesPerRound` 个探针；总预算见 `loop.remainingProbes`；同一 `(op,args)` 不重复。每个探针写 `for`（对应 Q id）和 `why`。
 

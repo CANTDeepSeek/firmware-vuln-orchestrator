@@ -475,6 +475,7 @@ def _loop_public(loop: dict) -> dict:
             "openQuestions": loop.get("openQuestions") or [],
         },
         "newLeads": list(loop.get("leads") or []),
+        "evidenceIndex": _evidence_index(loop),
         "tried": [{"op": t.get("op"), "args": t.get("args")}
                   for t in (loop.get("tried") or [])][-20:],
     }
@@ -497,6 +498,33 @@ def _recent_results(loop: dict) -> list[dict]:
         return []
     return [r for r in (loop.get("results") or [])
             if str(r.get("probeId") or "") in ids]
+
+
+def _evidence_index(loop: dict, max_chars: int = 400, max_items: int = 80) -> list[dict]:
+    """长期证据卡：每一轮都发，让模型记得自己早先查到过什么。
+
+    只放短摘录（默认 400 字），而不是完整 tool result；完整原文仍在
+    loop.results 做 evidence 验证。需要全文可以用 read_evidence 取回。
+    """
+    out: list[dict] = []
+    for result in (loop.get("results") or [])[-max_items:]:
+        if not isinstance(result, dict):
+            continue
+        text = g6_probes.probe_text(result).strip()
+        entry = {
+            "probeId": str(result.get("probeId") or ""),
+            "op": str(result.get("op") or ""),
+            "args": result.get("args") or {},
+            "status": str(result.get("status") or ""),
+            "chars": len(text),
+        }
+        if text:
+            entry["excerpt"] = text[:max_chars] + (" …" if len(text) > max_chars else "")
+        err = str(result.get("error") or "")
+        if err:
+            entry["error"] = err[:240]
+        out.append(entry)
+    return out
 
 
 def _probe_key(probe: dict) -> str:
@@ -695,7 +723,7 @@ def _run_loop(settings, eid: str, target: dict, chain: dict, sliced: dict,
             if not isinstance(probe, dict):
                 continue
             op = str(probe.get("op") or "")
-            if op not in g6_probes.ALLOWED_OPS:
+            if op not in g6_probes.ALLOWED_OPS and op != "read_evidence":
                 continue
             args = probe.get("args") if isinstance(probe.get("args"), dict) else {}
             normalized = {"op": op, "args": args,
@@ -721,10 +749,25 @@ def _run_loop(settings, eid: str, target: dict, chain: dict, sliced: dict,
         for probe in accepted:
             pid = f"p{int(loop.get('nextProbeSeq') or 1)}"
             loop["nextProbeSeq"] = int(loop.get("nextProbeSeq") or 1) + 1
-            result = g6_probes.execute_probe(
-                settings, eid, runs_dir, target or {}, sliced, probe,
-                probe_id=pid, timeout_sec=5.0,
-            )
+            if probe["op"] == "read_evidence":
+                wanted = str(probe["args"].get("probeId") or "").strip()
+                source = next((rr for rr in (loop.get("results") or [])
+                               if str(rr.get("probeId") or "") == wanted), None)
+                if source:
+                    result = {"probeId": pid, "op": "read_evidence",
+                              "args": probe["args"], "why": probe["why"],
+                              "status": "ok", "sourceProbeId": wanted,
+                              "text": g6_probes.probe_text(source)}
+                else:
+                    result = {"probeId": pid, "op": "read_evidence",
+                              "args": probe["args"], "why": probe["why"],
+                              "status": "error", "error": "没有该 probeId: " + wanted,
+                              "text": ""}
+            else:
+                result = g6_probes.execute_probe(
+                    settings, eid, runs_dir, target or {}, sliced, probe,
+                    probe_id=pid, timeout_sec=5.0,
+                )
             text = g6_probes.probe_text(result).strip()
             digest = ""
             if text:
