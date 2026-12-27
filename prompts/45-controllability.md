@@ -127,6 +127,7 @@ G3 已经判断本地代码会不会写坏（`chain.localAnalysis`）。你只�
 - `handoffReady=true` 时即使 metrics 仍有 `unknown`、`done=false`，本轮也可以直接停止；不要再为默认配置、二进制 lua、纯算术之类的小缺口耗轮次；
 - `handoffReady=true` **不是** `verdict=triggerable`：`verdict` 仍由 metrics 严格推导，G7 通过后才算动态验证；
 - 如果 `externalReachable=no`、`controllable=no`，或存在明确 `broken` 且没有替代路径，就不要 handoff；把待验证假设留在 `openQuestions` 即可。
+- 最后一轮（`loop.lastRound=true`）先做这个**最终确认**：只要现有 `callChain` 从外部入口到 sink 已经连贯，即使 metrics 仍有 `unknown`，也设 `handoffReady=true` 把剩余假设交给 G7，不要再把轮次耗在补证明上。
 
 ## 证据规则
 
