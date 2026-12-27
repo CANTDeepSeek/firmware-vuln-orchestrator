@@ -14,7 +14,7 @@ from typing import Any
 from . import ida_slices
 from .ida_bridge import IdaService
 
-ALLOWED_OPS = ("read_file", "grep", "ida_func", "ida_xrefs", "elf_refs")
+ALLOWED_OPS = ("read_file", "grep", "ida_func", "ida_xrefs", "list_funcs", "elf_refs")
 
 
 class ProbeError(ValueError):
@@ -250,6 +250,85 @@ def _find_fn(facts: dict, name: str = "", address: str = "") -> dict | None:
     return None
 
 
+def _is_all_binary(binary: str) -> bool:
+    """Allow ``binary="*"`` for cross-binary searches."""
+    return str(binary or "").strip().lower() in ("*", "all", "all-binaries", "all_binaries")
+
+
+def _binary_name(item: dict) -> str:
+    facts = item.get("facts") or {}
+    return (os.path.basename(str(facts.get("input") or "").replace("\\", "/"))
+            or str(item.get("slug") or "?"))
+
+
+def _list_funcs(runs_dir: str, eid: str, sliced: dict, args: dict) -> dict:
+    """Find functions by name substring, optionally across every IDA facts file.
+
+    This is deliberately a discovery tool: an agent may not know a handler's
+    name yet.  It returns enough metadata (address, pseudocode availability,
+    caller/table counts) to choose the next function to decompile.
+    """
+    pattern = str(args.get("pattern") or "").strip().lower()
+    binary = str(args.get("binary") or "")
+    all_scope = bool(args.get("all")) or _is_all_binary(binary)
+    items = _facts_index(runs_dir, eid) if all_scope else []
+    if not all_scope:
+        item = _resolve_facts(runs_dir, eid, sliced, binary)
+        if item:
+            items = [item]
+    if not items:
+        return {"status": "error", "error": "没有可用的 IDA facts%s"
+                % ("（binary=*）" if all_scope else "：" + (binary or "当前二进制")),
+                "text": ""}
+    try:
+        limit = int(args.get("limit") or 40)
+    except (TypeError, ValueError):
+        limit = 40
+    limit = max(1, min(limit, 100))
+    total = 0
+    hits: list[dict] = []
+    for item in items:
+        facts = item.get("facts") or {}
+        bname = _binary_name(item)
+        for f in facts.get("functions") or []:
+            total += 1
+            name = str(f.get("name") or "")
+            if pattern and pattern not in name.lower():
+                continue
+            hits.append({
+                "binary": bname,
+                "slug": item.get("slug"),
+                "name": name,
+                "ea": str(f.get("ea") or ""),
+                "size": int(f.get("size") or 0),
+                "hasPseudo": bool(str(f.get("pseudocode") or "").strip()),
+                "reachable": bool(f.get("reachable")),
+                "callers": len(f.get("callers") or []),
+                "tableReaders": len(f.get("tableReaders") or []),
+                "dataRefs": len(f.get("dataRefs") or []),
+            })
+    # Reachable/pseudocoded/large functions first; names/dedup stable.
+    hits.sort(key=lambda h: (0 if h["reachable"] else 1,
+                             0 if h["hasPseudo"] else 1,
+                             -h["size"], h["name"], h["ea"]))
+    matched = len(hits)
+    picked = hits[:limit]
+    lines = [
+        "[%s] %s@%s size=%d pseudo=%s reachable=%s callers=%d tables=%d refs=%d"
+        % (h["binary"], h["name"], h["ea"], h["size"],
+           "yes" if h["hasPseudo"] else "no",
+           "yes" if h["reachable"] else "no",
+           h["callers"], h["tableReaders"], h["dataRefs"])
+        for h in picked
+    ]
+    return {
+        "status": "ok", "kind": "functions", "pattern": pattern,
+        "functionsTotal": total, "matched": matched,
+        "hitCount": len(picked), "truncated": matched > len(picked),
+        "functions": picked, "text": "\n".join(lines),
+    }
+
+
 def _ida_func(settings, runs_dir: str, eid: str, sliced: dict, args: dict) -> dict:
     binary = str(args.get("binary") or "")
     item = _resolve_facts(runs_dir, eid, sliced, binary)
@@ -293,61 +372,108 @@ def _ida_func(settings, runs_dir: str, eid: str, sliced: dict, args: dict) -> di
 
 def _ida_xrefs(settings, runs_dir: str, eid: str, sliced: dict, args: dict) -> dict:
     binary = str(args.get("binary") or "")
-    item = _resolve_facts(runs_dir, eid, sliced, binary)
-    if not item:
-        return {"status": "error", "error": "没有 %s 的 IDA facts" % (binary or "当前二进制"),
-                "text": ""}
-    facts = item["facts"]
-    funcs = facts.get("functions") or []
-    by_ea = {str(f.get("ea") or "").lower(): f for f in funcs}
+    all_scope = bool(args.get("all")) or _is_all_binary(binary)
+    items = _facts_index(runs_dir, eid) if all_scope else []
+    if not all_scope:
+        item = _resolve_facts(runs_dir, eid, sliced, binary)
+        if not item:
+            return {"status": "error", "error": "没有 %s 的 IDA facts" % (binary or "当前二进制"),
+                    "text": ""}
+        items = [item]
+    if not items:
+        return {"status": "error", "error": "没有任何 IDA facts", "text": ""}
     string = str(args.get("string") or "")
-    kind = str(args.get("kind") or "callers").lower()
+    # Default to all edge types: callers, callees, function-pointer table
+    # readers and data references.  The old default only returned dataRefs.
+    kind = str(args.get("kind") or "all").lower()
     if string:
         hits = []
         low = string.lower()
-        for f in funcs:
-            text = str(f.get("pseudocode") or "")
-            if low in text.lower() or low in str(f.get("name") or "").lower():
-                line = ""
-                for raw in text.splitlines():
-                    if low in raw.lower():
-                        line = raw.strip()[:300]
+        for item in items:
+            facts = item.get("facts") or {}
+            bname = _binary_name(item)
+            for f in facts.get("functions") or []:
+                text = str(f.get("pseudocode") or "")
+                if low in text.lower() or low in str(f.get("name") or "").lower():
+                    line = ""
+                    for raw in text.splitlines():
+                        if low in raw.lower():
+                            line = raw.strip()[:400]
+                            break
+                    hits.append({"binary": bname, "slug": item.get("slug"),
+                                 "fn": str(f.get("name") or ""),
+                                 "ea": str(f.get("ea") or ""), "line": line})
+                    if len(hits) >= 50:
                         break
-                hits.append({"fn": str(f.get("name") or ""), "ea": str(f.get("ea") or ""),
-                             "line": line})
-                if len(hits) >= 20:
-                    break
+            if len(hits) >= 50:
+                break
         return {"status": "ok", "kind": "strings", "string": string,
                 "hits": hits, "hitCount": len(hits),
-                "text": "\n".join((h["fn"] + ": " + h["line"]) for h in hits)}
+                "text": "\n".join("[%s] %s@%s: %s"
+                                   % (h["binary"], h["fn"], h["ea"], h["line"])
+                                   for h in hits)}
+    if len(items) != 1:
+        return {"status": "error",
+                "error": "非 string 查询请指定单个 binary；用 list_funcs 跨二进制找函数",
+                "text": ""}
+    item = items[0]
+    facts = item["facts"]
+    funcs = facts.get("functions") or []
+    by_ea = {str(f.get("ea") or "").lower(): f for f in funcs}
     name = str(args.get("name") or "")
     address = str(args.get("address") or "")
     fn = _find_fn(facts, name, address)
     if not fn:
         return {"status": "error", "error": "函数不存在: %s" % (name or address), "text": ""}
-    if kind in ("callers", "caller", "callers_of"):
-        callers = []
-        for ea in fn.get("callers") or []:
-            up = by_ea.get(str(ea).lower()) or {}
-            callers.append({"ea": str(ea), "name": str(up.get("name") or "")})
-        return {"status": "ok", "fn": str(fn.get("name") or ""),
-                "ea": str(fn.get("ea") or ""), "kind": "callers",
-                "callers": callers, "text": "\n".join(
-                    "%s@%s" % (c["name"] or "?", c["ea"]) for c in callers)}
-    if kind in ("callees", "callee"):
-        target = str(fn.get("ea") or "").lower()
-        callees = []
-        for f in funcs:
-            if target in [str(x).lower() for x in (f.get("callers") or [])]:
-                callees.append({"ea": str(f.get("ea") or ""), "name": str(f.get("name") or "")})
-        return {"status": "ok", "fn": str(fn.get("name") or ""),
-                "ea": str(fn.get("ea") or ""), "kind": "callees",
-                "callees": callees, "text": "\n".join(
-                    "%s@%s" % (c["name"] or "?", c["ea"]) for c in callees)}
-    return {"status": "ok", "fn": str(fn.get("name") or ""),
+    callers = []
+    for ea in fn.get("callers") or []:
+        up = by_ea.get(str(ea).lower()) or {}
+        callers.append({"ea": str(ea), "name": str(up.get("name") or "")})
+    target = str(fn.get("ea") or "").lower()
+    callees = []
+    for f in funcs:
+        if target in [str(x).lower() for x in (f.get("callers") or [])]:
+            callees.append({"ea": str(f.get("ea") or ""), "name": str(f.get("name") or "")})
+    table_readers = []
+    for t in fn.get("tableReaders") or []:
+        if not isinstance(t, dict):
+            continue
+        table_readers.append({
+            "func": str(t.get("func") or t.get("name") or ""),
+            "funcEa": str(t.get("funcEa") or t.get("ea") or ""),
+            "readEa": str(t.get("readEa") or ""),
+            "tableEa": str(t.get("tableEa") or ""),
+        })
+    data_refs = [str(x) for x in (fn.get("dataRefs") or [])]
+    base = {"status": "ok", "binary": _binary_name(item),
+            "slug": item.get("slug"), "fn": str(fn.get("name") or ""),
             "ea": str(fn.get("ea") or ""), "kind": kind,
-            "dataRefs": fn.get("dataRefs") or [], "text": "\n".join(
-                str(x) for x in (fn.get("dataRefs") or []))}
+            "callers": callers, "callees": callees,
+            "tableReaders": table_readers, "dataRefs": data_refs}
+    lines: list[str] = []
+    want_all = kind in ("all", "edges", "xrefs")
+    if kind in ("callers", "caller", "callers_of"):
+        lines.extend("caller: %s@%s" % (c["name"] or "?", c["ea"]) for c in callers)
+    elif kind in ("callees", "callee"):
+        lines.extend("callee: %s@%s" % (c["name"] or "?", c["ea"]) for c in callees)
+    elif kind in ("table", "tables", "tablereaders", "table_readers", "readers"):
+        lines.extend("tableReader: %s@%s readEa=%s tableEa=%s"
+                     % (t["func"] or "?", t["funcEa"], t["readEa"], t["tableEa"])
+                     for t in table_readers)
+    elif kind in ("data", "datarefs", "data_refs"):
+        lines.extend("dataRef: %s" % x for x in data_refs)
+    elif want_all:
+        lines.extend("caller: %s@%s" % (c["name"] or "?", c["ea"]) for c in callers)
+        lines.extend("callee: %s@%s" % (c["name"] or "?", c["ea"]) for c in callees)
+        lines.extend("tableReader: %s@%s readEa=%s tableEa=%s"
+                     % (t["func"] or "?", t["funcEa"], t["readEa"], t["tableEa"])
+                     for t in table_readers)
+        lines.extend("dataRef: %s" % x for x in data_refs)
+    else:
+        # Backwards-compatible default: dataRefs for unknown kinds.
+        lines.extend(str(x) for x in data_refs)
+    base["text"] = "\n".join(lines)
+    return base
 
 
 def execute_probe(settings, eid: str, runs_dir: str, target: dict, sliced: dict,
@@ -384,6 +510,9 @@ def execute_probe(settings, eid: str, runs_dir: str, target: dict, sliced: dict,
             result.update(r)
         elif op == "ida_xrefs":
             r = _ida_xrefs(settings, runs_dir, eid, sliced, args)
+            result.update(r)
+        elif op == "list_funcs":
+            r = _list_funcs(runs_dir, eid, sliced, args)
             result.update(r)
         else:
             raise ProbeError("不支持的 op")

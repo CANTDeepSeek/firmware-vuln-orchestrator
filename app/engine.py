@@ -2275,6 +2275,7 @@ class Engine:
                 "evidence": res.get("evidence") or [],
                 "inputSource": res.get("inputSource") or "",
                 "lengthCheck": res.get("lengthCheck") or "",
+                "newLeads": res.get("newLeads") or [],
             },
         }
 
@@ -3047,7 +3048,7 @@ class Engine:
             "kind": "analysis.controllability", "priority": 82, "dedupKey": dedup,
             "payload": {"chainId": cid, "g6": True},
             "title": f"可控性溯源：{str(row.get('title') or '')[:60]}",
-            "brief": "按 45-controllability 判断外部输入能否触发汇点；证据逐字核对"}))
+            "brief": "按 45-controllability 自主取证：可跨函数/二进制查引用、字符串与配置；证据逐字核对"}))
 
     def trace_chain(self, eid: str, chain_id: str) -> dict:
         """人工对单条链触发可控性溯源（后台线程，不阻塞 HTTP，不占编排锁）。"""

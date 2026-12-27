@@ -92,6 +92,7 @@ class TraceOut(BaseModel):
     done: bool = True
     probes: list[dict] = Field(default_factory=list)
     chain: list[dict] = Field(default_factory=list)
+    newLeads: list[dict] = Field(default_factory=list)
     gaps: list[str] = Field(default_factory=list)
     stopReason: str = ""
 
@@ -157,7 +158,11 @@ def _evidence_ok(evidence: list[str], sliced: dict, extra_text: str = "") -> lis
     flat = re.sub(r"\s+", "", corpus)
     meta = {k: v for k, v in sliced.items() if k not in ("pseudocode", "pseudocodeNote")}
     ref = re.sub(r"\s+", "", json.dumps(meta, ensure_ascii=False))
-    addresses = {a.lower() for a in re.findall(r"0x[0-9a-fA-F]{3,}", pseudo + " " + ref)}
+    # Evidence may quote a function returned by a probe, not only the initial
+    # slice.  Probe outputs live in extra_text; their addresses must be valid
+    # evidence too.
+    addresses = {a.lower() for a in re.findall(r"0x[0-9a-fA-F]{3,}",
+                                              corpus + " " + ref)}
     flat_loose = re.sub(r"[^0-9a-zA-Z_]", "", corpus).lower()
     up_loose = re.sub(r"[^0-9a-zA-Z_]", "", up_pseudo).lower()
     ref_loose = re.sub(r"[^0-9a-zA-Z_]", "", ref).lower()
@@ -303,12 +308,12 @@ def loop_cfg(settings) -> dict:
 
     return {
         "enabled": bool(raw.get("enabled", False)),
-        "maxRounds": num("maxRounds", 3, 1),
-        "maxProbes": num("maxProbes", 10, 0),
-        "wallSec": num("wallSec", 120, 1),
-        "maxProbesPerRound": num("maxProbesPerRound", 3, 1),
-        "maxConsecutiveNoNew": num("maxConsecutiveNoNew", 2, 1),
-        "maxIdaFunc": num("maxIdaFunc", 2, 0),
+        "maxRounds": num("maxRounds", 8, 1),
+        "maxProbes": num("maxProbes", 40, 0),
+        "wallSec": num("wallSec", 300, 1),
+        "maxProbesPerRound": num("maxProbesPerRound", 5, 1),
+        "maxConsecutiveNoNew": num("maxConsecutiveNoNew", 3, 1),
+        "maxIdaFunc": num("maxIdaFunc", 24, 0),
     }
 
 
@@ -321,9 +326,13 @@ def _loop_public(loop: dict) -> dict:
         "maxProbes": int(loop.get("maxProbes") or 10),
         "remainingProbes": max(0, int(loop.get("maxProbes") or 10)
                               - int(loop.get("probesUsed") or 0)),
+        "maxProbesPerRound": int(loop.get("maxProbesPerRound") or 5),
+        "idaFuncUsed": int(loop.get("idaFuncUsed") or 0),
+        "maxIdaFunc": int(loop.get("maxIdaFunc") or 0),
         "lastRound": bool(loop.get("round", 1) >= loop.get("maxRounds", 3)),
         "openGaps": list(loop.get("gaps") or []),
         "confirmedHops": list(loop.get("chain") or []),
+        "newLeads": list(loop.get("leads") or []),
         "tried": [{"op": t.get("op"), "args": t.get("args")}
                   for t in (loop.get("tried") or [])][-20:],
     }
@@ -365,10 +374,35 @@ def _new_loop(cfg: dict) -> dict:
         "noNewRounds": 0,
         "gaps": [],
         "chain": [],
+        "leads": [],
         "stopReason": "",
         "idaFuncUsed": 0,
         "nextProbeSeq": 1,
     }
+
+
+def _merge_leads(loop: dict, res: dict) -> None:
+    """Remember newly discovered leads across loop rounds (deduplicated)."""
+    raw = res.get("newLeads") if isinstance(res.get("newLeads"), list) else []
+    bucket = loop.setdefault("leads", [])
+    seen = set()
+    for lead in bucket:
+        try:
+            seen.add(json.dumps(lead, ensure_ascii=False, sort_keys=True, default=str))
+        except TypeError:
+            seen.add(str(lead))
+    for lead in raw[:20]:
+        if not isinstance(lead, (dict, str)):
+            continue
+        try:
+            key = json.dumps(lead, ensure_ascii=False, sort_keys=True, default=str)
+        except TypeError:
+            key = str(lead)
+        if key in seen:
+            continue
+        seen.add(key)
+        bucket.append(lead)
+    loop["leads"] = bucket[-50:]
 
 
 def _unknown_stop(last: dict | None, reason: str, loop: dict,
@@ -395,6 +429,7 @@ def _finish_loop(res: dict, loop: dict, sliced: dict, extra_text: str,
     res["state"] = "done"
     res["stopReason"] = loop["stopReason"]
     res["loop"] = loop
+    res["newLeads"] = list(loop.get("leads") or res.get("newLeads") or [])
     res["at"] = _now()
     return res
 
@@ -414,6 +449,8 @@ def _run_loop(settings, eid: str, target: dict, chain: dict, sliced: dict,
     loop = dict(prev_loop) if resuming else _new_loop(cfg)
     loop["maxRounds"] = cfg["maxRounds"]
     loop["maxProbes"] = cfg["maxProbes"]
+    loop["maxProbesPerRound"] = cfg["maxProbesPerRound"]
+    loop["maxIdaFunc"] = cfg["maxIdaFunc"]
     if not resuming:
         store_record(runs_dir, eid, chain_id, {
             "state": "running", "done": False, "loop": loop,
@@ -445,6 +482,7 @@ def _run_loop(settings, eid: str, target: dict, chain: dict, sliced: dict,
             extra_text=extra_text, require_chain=True,
         )
         last_res = res
+        _merge_leads(loop, res)
         if bool(res.get("done", True)):
             return _finish_loop(res, loop, sliced, extra_text, "done")
 
@@ -474,7 +512,8 @@ def _run_loop(settings, eid: str, target: dict, chain: dict, sliced: dict,
             key = _probe_key(normalized)
             if key in tried:
                 continue
-            if op == "ida_func" and int(loop.get("idaFuncUsed") or 0) >= cfg["maxIdaFunc"]:
+            if (op == "ida_func" and cfg["maxIdaFunc"] > 0
+                    and int(loop.get("idaFuncUsed") or 0) >= cfg["maxIdaFunc"]):
                 continue
             if len(accepted) >= remaining:
                 break

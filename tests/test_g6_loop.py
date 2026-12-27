@@ -58,6 +58,32 @@ def _fixture_root():
     return work
 
 
+def _write_fake_ida_facts(work):
+    """Small facts fixture: handler registered indirectly via a pointer table."""
+    folder = os.path.join(work, "runs", "e", "ida", "bin_httpd")
+    os.makedirs(folder, exist_ok=True)
+    facts = {
+        "input": os.path.join(work, "root-2.0.3", "bin", "httpd"),
+        "functions": [
+            {"name": "sub_42378", "ea": "0x42378", "size": 6824,
+             "callers": [], "dataRefs": [], "tableReaders": [],
+             "pseudocode": 'sub_171EC(a1: "setcfm", a2: formSetCfm);'},
+            {"name": "formSetCfm", "ea": "0x44a0c", "size": 1332,
+             "callers": ["0x42378"], "dataRefs": ["0x9f14"],
+             "tableReaders": [{"func": "sub_42378", "funcEa": "0x42378",
+                               "readEa": "0x43b18", "tableEa": "0x43b1c"}],
+             "pseudocode": ('v12 = sub_2BA8C(a1, a2: "funcpara1", a3: &unk_DFA30);\n'
+                            'sub_4EC58(a1: v12, a2: v11, a3: 126);')},
+            {"name": "sub_4EC58", "ea": "0x4ec58", "size": 972,
+             "callers": ["0x44a0c"], "dataRefs": [], "tableReaders": [],
+             "pseudocode": ('char s[64];\n'
+                            'sprintf(s, format: "%s.list%d", a1, v11);')},
+        ],
+    }
+    with open(os.path.join(folder, "ida-facts.json"), "w", encoding="utf-8") as fh:
+        json.dump(facts, fh, ensure_ascii=False)
+
+
 def case_closure_and_evidence(chk: Checker) -> None:
     work = _fixture_root()
     try:
@@ -162,6 +188,42 @@ def case_probes(chk: Checker) -> None:
                                      {"op": "grep", "args": {
                                          "pattern": "x", "scope": "/etc"}})
         chk.ok(r4.get("status") == "error", "probe grep: 拒绝 rootfs 外 scope")
+
+        _write_fake_ida_facts(work)
+        r5 = g6_probes.execute_probe(settings, "e", os.path.join(work, "runs"),
+                                     target, sliced,
+                                     {"op": "list_funcs", "args": {
+                                         "binary": "*", "pattern": "cfm"}})
+        chk.ok(r5.get("status") == "ok"
+               and any(f.get("name") == "formSetCfm"
+                       and f.get("tableReaders") == 1
+                       for f in r5.get("functions") or []),
+               "probe list_funcs: 跨二进制按名字发现 handler")
+        r6 = g6_probes.execute_probe(settings, "e", os.path.join(work, "runs"),
+                                     target, sliced,
+                                     {"op": "ida_xrefs", "args": {
+                                         "binary": "httpd", "name": "formSetCfm",
+                                         "kind": "all"}})
+        chk.ok(r6.get("status") == "ok"
+               and any(c.get("name") == "sub_42378" for c in r6.get("callers") or [])
+               and any(t.get("func") == "sub_42378"
+                       for t in r6.get("tableReaders") or []),
+               "probe ida_xrefs all: 返回 callers 与函数指针表读取者")
+        r7 = g6_probes.execute_probe(settings, "e", os.path.join(work, "runs"),
+                                     target, sliced,
+                                     {"op": "ida_xrefs", "args": {
+                                         "binary": "*", "string": "setcfm",
+                                         "kind": "strings"}})
+        chk.ok(r7.get("status") == "ok"
+               and any(h.get("fn") == "sub_42378" for h in r7.get("hits") or []),
+               "probe ida_xrefs string: 跨二进制找字符串注册点")
+        probe_ev = ida_verify._finalize(
+            {"verdict": "triggerable", "confidence": "high",
+             "evidence": ["formSetCfm@0x44a0c"],
+             "chain": [{"hop": "launch", "evidence": ["formSetCfm@0x44a0c"]}]},
+            sliced, extra_text=r5.get("text", ""), require_chain=True)
+        chk.ok(probe_ev.get("verdict") == "triggerable",
+               "finalize: 探针返回结果里的地址也可作为证据")
     finally:
         cleanup(work)
 
@@ -195,6 +257,8 @@ def case_loop_state_machine(chk: Checker) -> None:
                         "probes": [{"op": "grep", "args": {
                             "pattern": "QUERY_STRING", "scope": "docroot"},
                             "why": "缺输入来源", "gap": "input-source"}],
+                        "newLeads": [{"title": "setcfm 间接登记",
+                                      "fn": "formSetCfm", "ea": "0x44a0c"}],
                         "gaps": ["input-source: 缺输入来源"], "chain": [],
                         "evidence": [], "reasoning": ""}
             return {"done": True, "verdict": "unknown", "confidence": "low",
@@ -217,6 +281,11 @@ def case_loop_state_machine(chk: Checker) -> None:
                and rec.get("done") is True, "loop: 最终 state=done/done=true/active=false")
         chk.ok(any((r.get("hits") or []) for r in (lp.get("results") or [])),
                "loop: 探针返回原文进入 results")
+        chk.ok(any(lead.get("fn") == "formSetCfm"
+                   for lead in (rec.get("newLeads") or [])),
+               "loop: 中途发现的 newLeads 在最终记录中保留")
+        chk.ok(lp.get("maxProbesPerRound") == 3 and lp.get("maxIdaFunc") == 2,
+               "loop: 当前轮次预算透传给模型")
 
         # maxRounds=1：最后一轮 done=false 后必须强制 unknown
         settings.data["g6"]["loop"]["maxRounds"] = 1
@@ -255,6 +324,10 @@ def case_gate_done_contract(chk: Checker) -> None:
     chk.ok(not heuristics.trace_usable({
         "state": "running", "verdict": "triggerable", "confidence": "high",
         "evidenceVerified": True}), "heuristics: running 的旧 verdict 不能提分")
+    defaults = ida_verify.loop_cfg(Settings(os.path.join(tempfile.gettempdir(), "g6-missing-settings.json")))
+    chk.ok(defaults["enabled"] is True and defaults["maxRounds"] >= 8
+           and defaults["maxProbes"] >= 40 and defaults["maxIdaFunc"] >= 24,
+           "loop: 默认启用并给 agent 足够调查预算")
 
 
 def case_verify_and_store_uses_loop(chk: Checker) -> None:
