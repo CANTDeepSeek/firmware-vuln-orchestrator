@@ -92,6 +92,10 @@ class TraceOut(BaseModel):
     done: bool = True
     probes: list[dict] = Field(default_factory=list)
     chain: list[dict] = Field(default_factory=list)
+    roundGoal: str = ""
+    metrics: dict = Field(default_factory=dict)
+    callChain: list[dict] = Field(default_factory=list)
+    openQuestions: list[dict] = Field(default_factory=list)
     newLeads: list[dict] = Field(default_factory=list)
     gaps: list[str] = Field(default_factory=list)
     stopReason: str = ""
@@ -241,10 +245,128 @@ def _chain_local_analysis(chain: dict) -> dict:
     return raw if isinstance(raw, dict) else {}
 
 
+def _ev_list(value) -> list:
+    if value is None:
+        return []
+    if isinstance(value, (str, dict)):
+        value = [value]
+    if not isinstance(value, list):
+        return []
+    out = []
+    for item in value[:8]:
+        if isinstance(item, str):
+            out.append(item[:500])
+        elif isinstance(item, dict):
+            quote = item.get("quote") or item.get("text") or item.get("evidence")
+            if isinstance(quote, str):
+                out.append(quote[:500])
+    return out
+
+
+def _truth_value(value) -> str:
+    if isinstance(value, dict):
+        value = value.get("value")
+    s = str(value or "").strip().lower()
+    if s in ("yes", "true", "1", "reachable", "controllable", "可达", "可控"):
+        return "yes"
+    if s in ("no", "false", "0", "unreachable", "uncontrollable", "不可达", "不可控"):
+        return "no"
+    return "unknown"
+
+
+def _auth_stage(value) -> str:
+    if isinstance(value, dict):
+        value = value.get("value")
+    s = str(value or "").strip().lower()
+    if s in ("pre-auth", "preauth", "pre_auth", "none", "no-auth", "unauth",
+             "认证前", "未授权", "无需认证"):
+        return "pre-auth"
+    if s in ("post-auth", "postauth", "post_auth", "auth", "认证后", "已认证"):
+        return "post-auth"
+    return "unknown"
+
+
+def _normalize_metrics(raw) -> dict:
+    if not isinstance(raw, dict) or not raw:
+        return {}
+    out: dict = {}
+    for key in ("externalReachable", "controllable", "authStage"):
+        item = raw.get(key)
+        if isinstance(item, dict):
+            value = item.get("value")
+            why = item.get("why") or item.get("reason") or ""
+            ev = _ev_list(item.get("evidence"))
+        else:
+            value, why, ev = item, "", []
+        out[key] = {
+            "value": _auth_stage(value) if key == "authStage" else _truth_value(value),
+            "why": str(why or "")[:400],
+            "evidence": ev,
+        }
+    return out
+
+
+def _metrics_resolved(metrics) -> bool:
+    if not isinstance(metrics, dict) or not metrics:
+        return False
+    return all(str((metrics.get(k) or {}).get("value") or "unknown") != "unknown"
+               for k in ("externalReachable", "controllable", "authStage"))
+
+
+def _verdict_from_metrics(metrics) -> str:
+    if not isinstance(metrics, dict) or not metrics:
+        return ""
+    reach = str((metrics.get("externalReachable") or {}).get("value") or "unknown")
+    ctrl = str((metrics.get("controllable") or {}).get("value") or "unknown")
+    auth = str((metrics.get("authStage") or {}).get("value") or "unknown")
+    if reach == "no" or ctrl == "no":
+        return "not_triggerable"
+    if reach == "yes" and ctrl == "yes" and auth in ("pre-auth", "post-auth"):
+        return "triggerable"
+    return "unknown"
+
+
+def _normalize_call_chain(hops) -> list[dict]:
+    if not isinstance(hops, list):
+        return []
+    out = []
+    for idx, hop in enumerate(hops[:30]):
+        if not isinstance(hop, dict):
+            continue
+        item = dict(hop)
+        item.setdefault("id", f"H{idx + 1}")
+        status = str(item.get("status") or "proven").strip().lower()
+        item["status"] = status
+        item["evidence"] = _ev_list(item.get("evidence"))
+        out.append(item)
+    return out
+
+
 def _finalize(res: dict, sliced: dict, extra_text: str = "",
               require_chain: bool = False) -> dict:
     """规范化 verdict，并把证据不过关/低置信的结论降级为 unknown（不得提分）。"""
     res["verdict"] = _norm_verdict(res.get("verdict"))
+    metrics = _normalize_metrics(res.get("metrics"))
+    if metrics:
+        res["metrics"] = metrics
+        derived = _verdict_from_metrics(metrics)
+        if derived and derived != res["verdict"]:
+            res["modelVerdict"] = res["verdict"]
+            res["verdict"] = derived
+    if not res.get("chain") and isinstance(res.get("callChain"), list):
+        res["chain"] = res["callChain"]
+    if isinstance(res.get("callChain"), list):
+        res["callChain"] = _normalize_call_chain(res["callChain"])
+    if not res.get("evidence") and isinstance(res.get("chain"), list):
+        collected: list = []
+        for hop in res["chain"]:
+            if isinstance(hop, dict):
+                collected.extend(_ev_list(hop.get("evidence")))
+        for metric in (metrics or {}).values():
+            if isinstance(metric, dict):
+                collected.extend(_ev_list(metric.get("evidence")))
+        if collected:
+            res["evidence"] = collected[:8]
     res["misses"] = _evidence_ok(res.get("evidence") or [], sliced, extra_text)
     res["evidenceVerified"] = not res["misses"]
     conf = str(res.get("confidence") or "low").strip().lower()
@@ -266,6 +388,10 @@ def _finalize(res: dict, sliced: dict, extra_text: str = "",
         for i, hop in enumerate(hops):
             if not isinstance(hop, dict):
                 chain_misses.append(f"chain[{i}] 不是对象")
+                continue
+            status = str(hop.get("status") or "proven").strip().lower()
+            if status in ("open", "unknown", "blocked", "hypothesis", "unproven"):
+                chain_misses.append(f"chain[{i}] 未证明（{status}）")
                 continue
             ev = hop.get("evidence") or []
             if isinstance(ev, str):
@@ -320,17 +446,17 @@ def loop_cfg(settings) -> dict:
 
     return {
         "enabled": bool(raw.get("enabled", False)),
-        "maxRounds": num("maxRounds", 8, 1),
-        "maxProbes": num("maxProbes", 40, 0),
-        "wallSec": num("wallSec", 300, 1),
-        "maxProbesPerRound": num("maxProbesPerRound", 5, 1),
+        "maxRounds": num("maxRounds", 16, 1),
+        "maxProbes": num("maxProbes", 80, 0),
+        "wallSec": num("wallSec", 600, 1),
+        "maxProbesPerRound": num("maxProbesPerRound", 6, 1),
         "maxConsecutiveNoNew": num("maxConsecutiveNoNew", 3, 1),
-        "maxIdaFunc": num("maxIdaFunc", 24, 0),
+        "maxIdaFunc": num("maxIdaFunc", 40, 0),
     }
 
 
 def _loop_public(loop: dict) -> dict:
-    """Compact per-round memory card sent to the LLM (no full probe texts here)."""
+    """Compact per-round state card sent to the LLM (no full probe texts here)."""
     return {
         "round": int(loop.get("round") or 1),
         "maxRounds": int(loop.get("maxRounds") or 3),
@@ -342,8 +468,12 @@ def _loop_public(loop: dict) -> dict:
         "idaFuncUsed": int(loop.get("idaFuncUsed") or 0),
         "maxIdaFunc": int(loop.get("maxIdaFunc") or 0),
         "lastRound": bool(loop.get("round", 1) >= loop.get("maxRounds", 3)),
-        "openGaps": list(loop.get("gaps") or []),
-        "confirmedHops": list(loop.get("chain") or []),
+        "roundGoal": str(loop.get("roundGoal") or ""),
+        "state": {
+            "metrics": loop.get("metrics") or {},
+            "callChain": loop.get("callChain") or [],
+            "openQuestions": loop.get("openQuestions") or [],
+        },
         "newLeads": list(loop.get("leads") or []),
         "tried": [{"op": t.get("op"), "args": t.get("args")}
                   for t in (loop.get("tried") or [])][-20:],
@@ -351,12 +481,22 @@ def _loop_public(loop: dict) -> dict:
 
 
 def _loop_text(closure: dict | None, loop: dict) -> str:
+    """完整证据语料（给 _evidence_ok 用，不直接塞进下一轮上下文）。"""
     parts = [g6_closure.closure_corpus(closure)]
     for result in loop.get("results") or []:
         txt = g6_probes.probe_text(result)
         if txt:
             parts.append(txt)
     return "\n".join(p for p in parts if p)
+
+
+def _recent_results(loop: dict) -> list[dict]:
+    """Only the last round's probe results are shown to the model."""
+    ids = set(str(x) for x in (loop.get("lastProbeIds") or []))
+    if not ids:
+        return []
+    return [r for r in (loop.get("results") or [])
+            if str(r.get("probeId") or "") in ids]
 
 
 def _probe_key(probe: dict) -> str:
@@ -386,6 +526,13 @@ def _new_loop(cfg: dict) -> dict:
         "noNewRounds": 0,
         "gaps": [],
         "chain": [],
+        "callChain": [],
+        # 第一轮为空：旧格式/旧测试的响应没有 metrics 时按原路径结束；
+        # 新 prompt 每轮都会返回 metrics，然后才算“还有 unknown 未决”。
+        "metrics": {},
+        "openQuestions": [],
+        "roundGoal": "",
+        "lastProbeIds": [],
         "leads": [],
         "stopReason": "",
         "idaFuncUsed": 0,
@@ -415,6 +562,38 @@ def _merge_leads(loop: dict, res: dict) -> None:
         seen.add(key)
         bucket.append(lead)
     loop["leads"] = bucket[-50:]
+
+
+def _merge_round_state(loop: dict, res: dict) -> None:
+    """Apply the model's structured progress state (metrics/callChain/questions)."""
+    metrics = _normalize_metrics(res.get("metrics"))
+    if metrics:
+        loop["metrics"] = metrics
+    hops = res.get("callChain")
+    if not isinstance(hops, list) or not hops:
+        hops = res.get("chain")
+    if isinstance(hops, list):
+        loop["callChain"] = _normalize_call_chain(hops)
+        loop["chain"] = loop["callChain"]
+    raw_questions = res.get("openQuestions")
+    if isinstance(raw_questions, list):
+        normalized = []
+        for i, q in enumerate(raw_questions[:20]):
+            if isinstance(q, str):
+                normalized.append({"id": f"Q{i + 1}", "text": q[:400], "status": "open"})
+            elif isinstance(q, dict):
+                item = dict(q)
+                item.setdefault("id", f"Q{i + 1}")
+                item["status"] = str(item.get("status") or "open").lower()
+                normalized.append(item)
+        loop["openQuestions"] = normalized
+    if isinstance(res.get("gaps"), list):
+        loop["gaps"] = [str(x)[:500] for x in res["gaps"][:20]]
+    elif loop.get("openQuestions"):
+        loop["gaps"] = [str(q.get("text") or q.get("id") or "")[:500]
+                        for q in loop["openQuestions"]]
+    if res.get("roundGoal"):
+        loop["roundGoal"] = str(res["roundGoal"])[:300]
 
 
 def _unknown_stop(last: dict | None, reason: str, loop: dict,
@@ -490,16 +669,17 @@ def _run_loop(settings, eid: str, target: dict, chain: dict, sliced: dict,
         res = verify_chain(
             settings, eid, target, chain, sliced,
             closure=closure, loop=loop_ctx,
-            probe_results=loop.get("results") or [],
+            probe_results=_recent_results(loop),
             extra_text=extra_text, require_chain=True,
         )
         last_res = res
         _merge_leads(loop, res)
-        if bool(res.get("done", True)):
+        _merge_round_state(loop, res)
+        metrics_open = (bool(loop.get("metrics"))
+                        and not _metrics_resolved(loop.get("metrics")))
+        if bool(res.get("done", True)) and not (metrics_open and not last_round):
             return _finish_loop(res, loop, sliced, extra_text, "done")
 
-        loop["gaps"] = list(res.get("gaps") or [])
-        loop["chain"] = list(res.get("chain") or [])
         if last_round:
             final = _unknown_stop(res, "maxRounds", loop, sliced, extra_text)
             return _finish_loop(final, loop, sliced, extra_text, "maxRounds")
@@ -537,6 +717,7 @@ def _run_loop(settings, eid: str, target: dict, chain: dict, sliced: dict,
             return _finish_loop(final, loop, sliced, extra_text, reason)
 
         any_new = False
+        new_probe_ids: list[str] = []
         for probe in accepted:
             pid = f"p{int(loop.get('nextProbeSeq') or 1)}"
             loop["nextProbeSeq"] = int(loop.get("nextProbeSeq") or 1) + 1
@@ -555,6 +736,7 @@ def _run_loop(settings, eid: str, target: dict, chain: dict, sliced: dict,
                 loop.setdefault("seenDigests", []).append(digest)
                 any_new = True
             loop.setdefault("results", []).append(result)
+            new_probe_ids.append(pid)
             loop.setdefault("probes", []).append({
                 "probeId": pid, "round": round_no, "op": probe["op"],
                 "args": probe["args"], "why": probe["why"], "gap": probe["gap"],
@@ -566,6 +748,7 @@ def _run_loop(settings, eid: str, target: dict, chain: dict, sliced: dict,
             if probe["op"] == "ida_func":
                 loop["idaFuncUsed"] = int(loop.get("idaFuncUsed") or 0) + 1
 
+        loop["lastProbeIds"] = new_probe_ids
         loop["noNewRounds"] = 0 if any_new else int(loop.get("noNewRounds") or 0) + 1
         loop["round"] = round_no + 1
         loop["elapsedMs"] = int((base_elapsed + (time.monotonic() - t0)) * 1000)

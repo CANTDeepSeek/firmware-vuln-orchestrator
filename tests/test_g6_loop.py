@@ -383,6 +383,54 @@ def case_verify_and_store_uses_loop(chk: Checker) -> None:
         cleanup(work)
 
 
+def case_g6_state_contract(chk: Checker) -> None:
+    sliced = {"pseudocode": 'char s[64];\nsprintf(s, "%s.list%d", a1, v11);\n'}
+    proof = ['sprintf(s, "%s.list%d", a1, v11);']
+    metrics_yes = {
+        "externalReachable": {"value": "yes", "why": "route", "evidence": proof},
+        "controllable": {"value": "yes", "why": "no limit", "evidence": proof},
+        "authStage": {"value": "pre-auth", "why": "no login check", "evidence": proof},
+    }
+    good = {
+        "summary": "ok",
+        "confidence": "high",
+        "metrics": metrics_yes,
+        "callChain": [{"id": "H1", "from": "http", "to": "sink",
+                       "status": "proven", "evidence": proof}],
+    }
+    out = ida_verify._finalize(dict(good), sliced, require_chain=True)
+    chk.ok(out["verdict"] == "triggerable" and out.get("chainVerified"),
+           "G6 state: metrics 三值 yes/yes/pre-auth → verdict triggerable 且逐跳通过")
+    bad = dict(good, metrics=dict(metrics_yes, controllable={"value": "no"}))
+    out_bad = ida_verify._finalize(bad, sliced, require_chain=True)
+    chk.ok(out_bad["verdict"] == "not_triggerable",
+           "G6 state: controllable=no → not_triggerable")
+    unk = dict(good, metrics=dict(metrics_yes, authStage={"value": "unknown"}))
+    out_unk = ida_verify._finalize(unk, sliced, require_chain=True)
+    chk.ok(out_unk["verdict"] == "unknown", "G6 state: 任一指标 unknown → unknown")
+    open_chain = dict(good, callChain=[{"id": "H1", "status": "open", "evidence": []}])
+    out_open = ida_verify._finalize(open_chain, sliced, require_chain=True)
+    chk.ok(out_open["verdict"] == "unknown",
+           "G6 state: callChain 有 open 边 → 不能声称 triggerable")
+
+    loop = {"round": 2, "maxRounds": 16, "probesUsed": 1, "maxProbes": 80,
+            "metrics": metrics_yes, "callChain": good["callChain"],
+            "openQuestions": [{"id": "Q1", "text": "auth?", "status": "open"}],
+            "results": [{"probeId": "p1", "text": "old"}, {"probeId": "p2", "text": "new"}],
+            "lastProbeIds": ["p2"], "tried": []}
+    pub = ida_verify._loop_public(loop)
+    chk.ok(pub["state"]["metrics"]["externalReachable"]["value"] == "yes"
+           and pub["state"]["openQuestions"][0]["id"] == "Q1"
+           and "openGaps" not in pub,
+           "G6 state: _loop_public 只带结构化 metrics/callChain/openQuestions")
+    rec = ida_verify._recent_results(loop)
+    chk.ok([x["probeId"] for x in rec] == ["p2"],
+           "G6 state: 下一轮只带 lastProbeIds 的原文（旧轮结果不重发）")
+    chk.ok(ida_verify._metrics_resolved(metrics_yes)
+           and not ida_verify._metrics_resolved(unk["metrics"]),
+           "G6 state: metrics resolved 判定正确")
+
+
 def main() -> int:
     chk = Checker("g6_loop")
     case_closure_and_evidence(chk)
@@ -390,6 +438,7 @@ def main() -> int:
     case_loop_state_machine(chk)
     case_gate_done_contract(chk)
     case_verify_and_store_uses_loop(chk)
+    case_g6_state_contract(chk)
     return chk.finish()
 
 

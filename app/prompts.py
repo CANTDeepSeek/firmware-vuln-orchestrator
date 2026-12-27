@@ -148,24 +148,21 @@ def schema_for(kind: str) -> str:
         }, ensure_ascii=False, indent=2)
     if kind == "analysis.controllability":
         return json.dumps({
-            "done": True,
-            "summary": "一句话结论（<=150字）：外部输入能否到达并把这段代码触发成溢出/越界/危险操作",
-            "verdict": "triggerable|not_triggerable|unknown",
+            "roundGoal": "本轮只解决哪个 openQuestion（例：Q2：funcpara1 长度上限）",
+            "summary": "本轮进展一句话（<=120字）",
             "confidence": "low|medium|high",
-            "chain": [{"hop": "http-entry|launch|caller-chain|input-source|sink|bounds",
-                       "from": "", "to": "", "evidence": ["上下文或 probeResults 里的逐字原文"]}],
-            "evidence": ["必须引用上下文或 probeResults 原文；找不到就写 unknown"],
-            "gaps": ["unknown 时必填：缺哪个文件/函数/边"],
+            "metrics": {
+                "externalReachable": {"value": "yes|no|unknown", "why": "", "evidence": ["逐字原文"]},
+                "controllable": {"value": "yes|no|unknown", "why": "", "evidence": ["逐字原文"]},
+                "authStage": {"value": "pre-auth|post-auth|unknown", "why": "", "evidence": ["逐字原文"]},
+            },
+            "callChain": [{"id": "H1", "from": "", "to": "", "kind": "route|call|data|filter|auth|sink",
+                           "status": "proven|open|broken", "evidence": ["逐字原文"], "why": ""}],
+            "openQuestions": [{"id": "Q1", "text": "尚缺什么证据", "status": "open|blocked", "links": ["H1"]}],
             "probes": [{"op": "read_file|grep|ida_func|ida_xrefs|list_funcs|elf_refs",
-                         "args": {}, "why": "缺什么证据", "gap": "对应缺口"}],
-            "newLeads": [{"title": "探索中发现的新线索（可选）",
-                           "entry": "路由/接口/字符串", "fn": "", "ea": "0x...",
-                           "sink": "", "why": "为什么值得继续查", "evidence": ["逐字原文"]}],
-            "entryKind": "http|config|boot|library|unknown",
-            "inputSource": "具体外部输入（HTTP 路径/字段/记录头/报文偏移），或说明为何不可达",
-            "lengthCheck": "有没有长度/边界检查：写出变量名与比较式；没有就写 missing",
-            "buffer": "目标缓冲/长度来源（如 v30 为栈缓冲、大小 v31、来源 a1+…）",
-            "reasoning": "推理链（<=200字）：从输入到 sink 的传播与检查",
+                         "args": {}, "for": "Q1", "why": "这个探针补哪条边/哪个指标"}],
+            "newLeads": [{"title": "新线索（可选）", "fn": "", "ea": "0x...", "why": "", "evidence": ["逐字原文"]}],
+            "done": False,
         }, ensure_ascii=False, indent=2)
     if kind == "analysis.verify":
         # 核验只需要「维持/改判 + 证据 + 缺口」，不需要 chains/tasks/functions/audit 全套脚手架。
