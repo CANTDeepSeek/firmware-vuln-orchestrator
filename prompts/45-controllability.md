@@ -13,6 +13,19 @@ G3 已经在本地判断：这个危险调用在里面会不会写坏（缓冲�
 - 源码里跨文件的 `include` / wrapper 调用 / 回调表 / 鉴权在哪；
 - 另一个二进制的请求解析器是否可达这个入口，需不需要登录。
 
+## 边界侧的过滤和限制也必须查（不能只看“有路由”）
+
+外部请求进入 G3 的入口之前，处理请求的文件/进程（httpd、lighttpd、CGI 调度器、中间件、PHP 扩展等）可能已经对输入做了限制或改写。你必须找到并核对它们，而不是假设 `getenv("HTTP_COOKIE")` 里就是攻击者原样送来的任意字节：
+
+- **长度/大小限制**：请求行、header、Cookie、body、单个参数、CGI 环境变量的最大长度或截断（例如只拷前 N 字节、`snprintf` 截断、固定 buffer）；
+- **字符/格式过滤**：NUL、换行、控制字符、引号、`%00`、非法编码是否被拒绝或替换；失败时返回 400 还是静默截断；
+- **解码/变换**：URL decode、cookie 解析、header 去空白、大小写、路径合并、参数名/值拼接方式、是否会二次解码；
+- **入口约束**：允许的 HTTP 方法/后缀/Content-Type、路由白名单、参数名白名单、最大 header 数、chunked 处理；
+- **鉴权/登录**：handler 之前是否检查 session/登录；未登录请求能不能到达；
+- **CGI 环境构造**：服务器用哪段代码把请求转成 `HTTP_*`/`QUERY_STRING`/stdin，是否经过过滤、截断、只取部分字段。
+
+每个限制写清：`file:line` 或函数地址、限制的数值/正则、发生在 G3 入口之前还是之后、结果是拒绝/截断/放行。如果限制让 G3 要求的长度或字符到不了汇点，就判 `not_triggerable` 或 `unknown`（取决于证据是否齐）。**没有找到限制不等于没有限制**；缺代码就写 gaps。
+
 ## 和 G3 的分工（硬性）
 
 - **不要重做**本地缓冲区大小、长度检查、局部变量传播的分析；直接引用 `localAnalysis.buffer` / `lengthCheck` / `pendingExternalInputs`。`localAnalysis.localCallChain` 是 G3 已经串好的同文件/同二进制调用链，把它当作已知起点，只补边界外那一段。
@@ -47,6 +60,7 @@ G3 已经在本地判断：这个危险调用在里面会不会写坏（缓冲�
 - 从 `pendingExternalInputs` 反查：这个参数由哪个 HTTP 字段/环境变量赋值（`getenv("HTTP_COOKIE")`、`QUERY_STRING`、`REQUEST_METHOD`、header）？
 - 从 handler 路由倒查：字符串 `setcfm`/`/goform/...` → 注册表/函数指针表 → handler 函数；`ida_xrefs kind=table` 和 `string` 都能帮上。
 - 跨二进制：CGI/脚本的输入从哪里来（lighttpd 的 CGI 环境、httpd 的解析器、php 的 zif_* 映射）。
+- 找到“外部字节 → 参数”的赋值处之后，继续查这段请求解析/环境构造代码有没有长度截断或字符过滤；例如 `env_[]` 是否用固定 buffer 拷贝、Cookie 最大多少字节、是否拒绝含控制字符的值。
 - 查鉴权：`webEntry`、配置、handler 之前有没有 checkSession / 登录检查；没有证据就写 unknown，别猜。
 - `reachable:false` 的提示只是参考，不能直接当不可达：查 tableReaders / 字符串注册。
 

@@ -162,6 +162,9 @@ def case_g3_g6_scope(chk: Checker) -> None:
         chk.ok("localAnalysis" in p45 and "pendingExternalInputs" in p45
                and "不要重做" in p45,
                "G6 prompt: 只做跨边界 + 引用 localAnalysis")
+        chk.ok("边界侧的过滤和限制也必须查" in p45 and "截断" in p45
+               and "字符/格式过滤" in p45,
+               "G6 prompt: 必须分析边界请求侧的过滤/长度限制")
         schema = prompts.schema_for("analysis.trace")
         chk.ok("localAnalysis" in schema, "G3 schema: output contract 含 localAnalysis")
     finally:
