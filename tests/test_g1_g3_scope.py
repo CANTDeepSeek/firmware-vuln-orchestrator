@@ -9,7 +9,7 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from helpers import Checker, cleanup  # noqa: E402
 
-from app import ida_bridge, ida_graph, ida_verify, prompts  # noqa: E402
+from app import facts_graph, ida_bridge, ida_verify, prompts  # noqa: E402
 from app.db import Database  # noqa: E402
 from app.engine import Engine, normalize_local_analysis  # noqa: E402
 from app.llm import ChainOut  # noqa: E402
@@ -47,13 +47,13 @@ def _facts():
 
 def case_g1_candidate_coverage(chk: Checker) -> None:
     facts = _facts()
-    reach = ida_graph.reachable_eas(facts)
+    reach = facts_graph.reachable_eas(facts)
     chk.ok("0x44a0c" in reach,
            "G1 reachable: tableReaders 的间接边（register → formSetCfm）生效")
     chk.ok("0x4ec58" in reach, "G1 reachable: register 可达 → formSetCfm → sub_4EC58")
     chk.ok("0x6666" not in reach, "G1 reachable: 孤立函数不误报")
 
-    scanned = ida_graph.suspicious_callers(facts)
+    scanned = facts_graph.suspicious_callers(facts)
     names = {x["func"] for x in scanned}
     chk.ok("sub_4EC58" in names and "asm_only" in names,
            "G1 suspicious_callers: 伪代码/汇编里的真实 sprintf 调用者都入池")

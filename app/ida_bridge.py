@@ -17,7 +17,7 @@ import time
 from collections import Counter
 
 from .domain import dump_json, now_iso, short_hash
-from .ida_graph import suspicious_callers
+from .facts_graph import suspicious_callers
 
 PRODUCT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXPORT_SCRIPT = os.path.join(PRODUCT_ROOT, "app", "ida_export.py")

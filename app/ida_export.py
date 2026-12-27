@@ -42,9 +42,15 @@ import idautils
 import idc
 
 try:  # imported as part of the app package (unit tests / engine)
-    from .ida_graph import reachable_eas as _graph_reachable
+    from .facts_graph import reachable_eas as _graph_reachable
 except ImportError:  # executed as a standalone script inside IDA's Python
-    from ida_graph import reachable_eas as _graph_reachable
+    # NOTE: do NOT call this module ida_graph.py — IDA ships its own ida_graph.py
+    # which would shadow ours when the script runs under IDA's Python.
+    import sys as _sys
+    _here = os.path.dirname(os.path.abspath(__file__))
+    if _here not in _sys.path:
+        _sys.path.insert(0, _here)
+    from facts_graph import reachable_eas as _graph_reachable
 
 
 DANGEROUS = re.compile(
@@ -340,7 +346,7 @@ def _resolve_focus(facts: dict, focus: set[str]) -> dict:
 
 
 def _reachable_eas(facts: dict) -> set[str]:
-    """纯逻辑见 app/ida_graph.py（含 tableReaders 间接调用边，便于单测）。"""
+    """纯逻辑见 app/facts_graph.py（含 tableReaders 间接调用边，便于单测）。"""
     return _graph_reachable(facts)
 
 

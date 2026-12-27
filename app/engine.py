@@ -1969,6 +1969,12 @@ class Engine:
                 "refs": [str(f.get("path") or "") for f in failures[:5]],
             }
             self._append_finding(eid, finding)
+        if not done_bins and failures:
+            # 全部二进制都没导出成功：不能让 recon.binary 变成“done”后凭一份
+            # 空 facts 继续走完流程。抛出让 execute_task 标 failed，G1 会暂停。
+            tail = "；".join(f"{f.get('path')}: {f.get('error')}" for f in failures[:3])
+            raise RuntimeError(
+                f"IDA 事实导出全部失败（{len(failures)}/{len(items)} 个）：{tail}")
         total_chains = sum(int(b.get("chains") or 0) for b in done_bins)
         detail = "；".join(f"{os.path.basename(str(b['path']))}: {b['chains']} 条"
                           for b in done_bins[:10])
