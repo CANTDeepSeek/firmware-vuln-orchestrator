@@ -2600,6 +2600,8 @@ class Engine:
                 "chainId": chain_id, "verdict": res.get("verdict"),
                 "confidence": res.get("confidence"),
                 "evidenceVerified": bool(res.get("evidenceVerified")),
+                "handoffReady": bool(res.get("handoffReady")),
+                "handoffWhy": str(res.get("handoffWhy") or ""),
                 "evidence": res.get("evidence") or [],
                 "inputSource": res.get("inputSource") or "",
                 "lengthCheck": res.get("lengthCheck") or "",

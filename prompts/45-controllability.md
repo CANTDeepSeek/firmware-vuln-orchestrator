@@ -66,7 +66,9 @@ G3 已经判断本地代码会不会写坏（`chain.localAnalysis`）。你只�
      "args": {}, "for": "Q1", "why": "这个探针要补哪条边/哪个指标"}
   ],
   "newLeads": [],
-  "done": false
+  "done": false,
+  "handoffReady": false,
+  "handoffWhy": "为 true 时：用一两句话说明当前链从外部入口到 sink 是怎么连起来的；哪些假设留给 G7 动态验证"
 }
 ```
 
@@ -118,6 +120,13 @@ G3 已经判断本地代码会不会写坏（`chain.localAnalysis`）。你只�
 - `done=true` 的条件：三项指标都不是 `unknown`。`done=true` 时 `probes` 为空；
 - `loop.lastRound=true`（轮次用完）时不要派探针，按现有证据给指标和 openQuestions（未证完就保留 unknown）；
 - 每轮返回的是**更新后的完整状态**（metrics、callChain、openQuestions）；不是只回新发现。旧的状态以 `loop.state` 为准。
+
+### 最后确认 / 交 G7 的 handoff（不要无限纠结静态细节）
+
+- 当你已经能把当前 `callChain` 串成一条**从外部入口到 sink 的连贯路径**（允许还有 1~2 个 `open` 的假设，它们交给 G7 用模拟确认），就设 `handoffReady=true`，在 `handoffWhy` 写清这条链和留给 G7 的假设；
+- `handoffReady=true` 时即使 metrics 仍有 `unknown`、`done=false`，本轮也可以直接停止；不要再为默认配置、二进制 lua、纯算术之类的小缺口耗轮次；
+- `handoffReady=true` **不是** `verdict=triggerable`：`verdict` 仍由 metrics 严格推导，G7 通过后才算动态验证；
+- 如果 `externalReachable=no`、`controllable=no`，或存在明确 `broken` 且没有替代路径，就不要 handoff；把待验证假设留在 `openQuestions` 即可。
 
 ## 证据规则
 

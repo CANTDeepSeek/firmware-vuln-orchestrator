@@ -329,6 +329,31 @@ def case_loop_state_machine(chk: Checker) -> None:
                and res2.get("stopReason") == "maxRounds"
                and (res2.get("loop") or {}).get("active") is False,
                "loop: 最后一轮 done=false → 强制 unknown/maxRounds")
+
+        # handoffReady：链路连贯即停，不再为未定指标继续耗轮次。
+        settings.data["g6"]["loop"]["maxRounds"] = 3
+        cfg3 = ida_verify.loop_cfg(settings)
+        calls3 = {"n": 0}
+
+        def fake_handoff(settings, eid, target, chain, sliced, **kw):
+            calls3["n"] += 1
+            return {"done": False, "verdict": "unknown", "confidence": "low",
+                    "metrics": {"externalReachable": {"value": "unknown"},
+                                "controllable": {"value": "yes"},
+                                "authStage": {"value": "pre-auth"}},
+                    "callChain": [{"id": "H1", "status": "proven", "evidence": []},
+                                  {"id": "H2", "status": "open", "evidence": []}],
+                    "handoffReady": True, "handoffWhy": "链已连起来，假设交 G7"}
+
+        ida_verify.verify_chain = fake_handoff
+        try:
+            res3 = ida_verify._run_loop(settings, "e3", target, chain, sliced, cl, cfg3, runs)
+        finally:
+            ida_verify.verify_chain = orig
+        chk.ok(calls3["n"] == 1 and res3.get("stopReason") == "handoff"
+               and res3.get("handoffReady") is True
+               and (res3.get("loop") or {}).get("active") is False,
+               "loop: handoffReady → 提前停止交 G7")
     finally:
         cleanup(work)
 
@@ -466,6 +491,18 @@ def case_g6_state_contract(chk: Checker) -> None:
     chk.ok(ida_verify._state_progress_sig(open_loop) !=
            ida_verify._state_progress_sig(proven_loop),
            "G6 state: callChain open→proven 算实质进展（不被 noNewEvidence 误杀）")
+    handoff = dict(unk, callChain=[
+        {"id": "H1", "status": "proven", "evidence": proof},
+        {"id": "H2", "status": "open", "evidence": [], "why": "交给 G7 模拟确认"}],
+        handoffReady=True, handoffWhy="入口到 sink 连贯，仅剩运行时假设")
+    out_handoff = ida_verify._finalize(handoff, sliced, require_chain=True)
+    chk.ok(out_handoff.get("verdict") == "unknown"
+           and out_handoff.get("handoffReady") is True,
+           "G6 handoff: verdict 仍 unknown，但链路连贯可交 G7")
+    handoff_no = dict(bad, handoffReady=True, handoffWhy="不应交接")
+    out_handoff_no = ida_verify._finalize(handoff_no, sliced, require_chain=True)
+    chk.ok(out_handoff_no.get("handoffReady") is False,
+           "G6 handoff: controllable=no 不允许交 G7")
 
 
 def main() -> int:

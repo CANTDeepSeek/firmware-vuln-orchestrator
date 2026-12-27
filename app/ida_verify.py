@@ -99,6 +99,9 @@ class TraceOut(BaseModel):
     newLeads: list[dict] = Field(default_factory=list)
     gaps: list[str] = Field(default_factory=list)
     stopReason: str = ""
+    # G7 handoff: 静态链路已经连贯、可以交给模拟验证；不等于 verdict=triggerable。
+    handoffReady: bool = False
+    handoffWhy: str = ""
 
 
 def _norm_verdict(value: str) -> str:
@@ -346,6 +349,10 @@ def _finalize(res: dict, sliced: dict, extra_text: str = "",
               require_chain: bool = False) -> dict:
     """规范化 verdict，并把证据不过关/低置信的结论降级为 unknown（不得提分）。"""
     res["verdict"] = _norm_verdict(res.get("verdict"))
+    hv = res.get("handoffReady")
+    res["handoffReady"] = (hv.strip().lower() in ("1", "true", "yes", "y")
+                           if isinstance(hv, str) else bool(hv))
+    res["handoffWhy"] = str(res.get("handoffWhy") or "")[:800]
     metrics = _normalize_metrics(res.get("metrics"))
     if metrics:
         res["metrics"] = metrics
@@ -407,6 +414,17 @@ def _finalize(res: dict, sliced: dict, extra_text: str = "",
             res["rawVerdict"] = "triggerable"
             res["verdict"] = "unknown"
             res["downgraded"] = res.get("downgraded") or "chain 逐跳证据不完整，降为证据不足"
+    if res.get("handoffReady"):
+        hops = res.get("callChain") or []
+        reach = str((metrics.get("externalReachable") or {}).get("value") or "unknown")
+        ctrl = str((metrics.get("controllable") or {}).get("value") or "unknown")
+        has_proven = any(isinstance(h, dict) and str(h.get("status") or "") == "proven"
+                         for h in hops)
+        if (not hops or not has_proven or reach == "no" or ctrl == "no"
+                or res.get("verdict") == "not_triggerable"):
+            res["handoffReady"] = False
+            res["handoffRejected"] = (
+                "handoff 需要非空 callChain 且有 proven 跳，且 reachable/controllable 不能为 no")
     return res
 
 
@@ -756,6 +774,8 @@ def _run_loop(settings, eid: str, target: dict, chain: dict, sliced: dict,
         state_changed = _state_progress_sig(loop) != state_sig
         metrics_open = (bool(loop.get("metrics"))
                         and not _metrics_resolved(loop.get("metrics")))
+        if res.get("handoffReady") and res.get("verdict") == "unknown":
+            return _finish_loop(res, loop, sliced, extra_text, "handoff")
         if bool(res.get("done", True)) and not (metrics_open and not last_round):
             return _finish_loop(res, loop, sliced, extra_text, "done")
 

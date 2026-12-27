@@ -163,6 +163,8 @@ def schema_for(kind: str) -> str:
                          "args": {}, "for": "Q1", "why": "这个探针补哪条边/哪个指标"}],
             "newLeads": [{"title": "新线索（可选）", "fn": "", "ea": "0x...", "why": "", "evidence": ["逐字原文"]}],
             "done": False,
+            "handoffReady": False,
+            "handoffWhy": "handoffReady=true 时说明：当前 callChain 从外部入口到 sink 结构连贯；未定假设交给 G7 动态验证",
         }, ensure_ascii=False, indent=2)
     if kind == "analysis.verify":
         # 核验只需要「维持/改判 + 证据 + 缺口」，不需要 chains/tasks/functions/audit 全套脚手架。
