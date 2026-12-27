@@ -93,6 +93,7 @@ class ChainOut(BaseModel):
     steps: list[StepOut] = Field(default_factory=list)
     evidence: list[EvidenceOut] = Field(default_factory=list)
     notes: str = ""
+    localAnalysis: dict[str, Any] = Field(default_factory=dict)
     analysisBy: str = ""
     confidence: str = "low"
 

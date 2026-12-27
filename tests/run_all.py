@@ -11,7 +11,8 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SUITES = ["test_pipeline.py", "test_workflow.py", "test_llm.py",
-          "test_usage.py", "test_endpoints.py", "test_api.py", "test_g6_loop.py"]
+          "test_usage.py", "test_endpoints.py", "test_api.py", "test_g6_loop.py",
+          "test_g1_g3_scope.py"]
 
 
 def main() -> int:

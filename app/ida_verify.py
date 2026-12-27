@@ -209,14 +209,16 @@ def _make_context(eid: str, target: dict, chain: dict, sliced: dict,
             "evidence": parse_json(chain.get("evidence"), []),
             "confidence": chain.get("confidence", "low"),
             "notes": chain.get("notes", ""),
+            "localAnalysis": _chain_local_analysis(chain),
         },
     }
     if str(sliced.get("kind") or "") == "source":
         ctx["sourceSlices"] = sliced
     else:
         ctx["idaSlices"] = sliced
-    ctx["goal"] = ("判断外部输入能否到达这条链的汇点，以及长度/边界是否可控；"
-                   "逐跳给出原文证据，缺证据就 unknown 并写清 gaps。")
+    ctx["goal"] = ("G3 已判本地是否会写坏；这里只判断外部输入能否跨文件/跨边界"
+                   "到达 chain.localAnalysis.pendingExternalInputs 或汇点；"
+                   "逐跳给出跨边界证据，缺证据就 unknown 并写清 gaps。")
     if closure is not None:
         ctx["closure"] = closure
     if loop is not None:
@@ -227,6 +229,16 @@ def _make_context(eid: str, target: dict, chain: dict, sliced: dict,
     if notes:
         ctx["rule"] = f"该链原始备注：{notes[:300]}"
     return ctx
+
+
+def _chain_local_analysis(chain: dict) -> dict:
+    """G3 留下的局部结论（raw row 的 local_analysis 是 JSON 文本）。"""
+    if not isinstance(chain, dict):
+        return {}
+    raw = chain.get("localAnalysis")
+    if not isinstance(raw, dict) or not raw:
+        raw = parse_json(chain.get("local_analysis"), {}) or {}
+    return raw if isinstance(raw, dict) else {}
 
 
 def _finalize(res: dict, sliced: dict, extra_text: str = "",
@@ -595,6 +607,12 @@ def verify_and_store(settings, eid: str, target: dict, chain_row: dict,
         chain["entryPoint"] = chain.get("entry_point") or ""
         sliced = ida_slices.slice_source(chain, target or {})
         sliced = ida_slices.expand_crossfile(sliced, chain, target or {})
+    local_analysis = _chain_local_analysis(chain)
+    if local_analysis and isinstance(sliced, dict):
+        # G6 context shows it in chain.localAnalysis; keep it inside slices too
+        # so evidence quoted from G3 (e.g. the local buffer check line) is a
+        # legitimate quote for _evidence_ok().
+        sliced["localAnalysis"] = local_analysis
     if sliced:
         try:
             sliced = webmap.attach(sliced, chain, target or {})

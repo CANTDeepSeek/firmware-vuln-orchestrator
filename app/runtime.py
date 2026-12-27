@@ -141,6 +141,7 @@ DEFAULT_SETTINGS = {
         "maxConcurrent": 64,
         "maxTasks": 400,
         "maxChains": 24,
+        "maxSuspiciousChains": 500,
         "maxReconFollowups": 50,
         "maxJudgers": 40,
         "sampleMin": 3,

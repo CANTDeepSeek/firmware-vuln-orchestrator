@@ -1,4 +1,4 @@
-﻿"""IDA 集成：官方 idalib 无头分析 + 可选的 DSH MCP 叠加层。
+"""IDA 集成：官方 idalib 无头分析 + 可选的 DSH MCP 叠加层。
 
 为什么用 idalib 而不是 MCP：
 - idalib 是 IDA 官方提供的进程内库，无需 GUI、无需插件、无需额外端口；
@@ -17,6 +17,7 @@ import time
 from collections import Counter
 
 from .domain import dump_json, now_iso, short_hash
+from .ida_graph import suspicious_callers
 
 PRODUCT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXPORT_SCRIPT = os.path.join(PRODUCT_ROOT, "app", "ida_export.py")
@@ -303,7 +304,7 @@ def binary_overview(facts: dict) -> dict:
 
 
 def chains_from_facts(facts: dict, created_by: str = "recon-ida",
-                      slug: str = "", max_chains: int = 24) -> dict:
+                      slug: str = "", max_chains: int = 500) -> dict:
     """把事实包里的危险导入调用点变成候选链。
 
     slug 非空时 dedup_key 带二进制命名空间：ida:<slug>:<funcEa>:<import>:<callEa>
@@ -341,7 +342,16 @@ def chains_from_facts(facts: dict, created_by: str = "recon-ida",
     chains = []
     functions = []
     seen_functions = set()
-    for danger in facts.get("dangerous", []) or []:
+    # dangerous[].callers is incomplete (often only the sprintf thunk itself).
+    # Build candidates from every function whose own pseudo/asm calls a
+    # dangerous import; keep source in notes for auditability.
+    scanned = suspicious_callers(facts)
+    by_import: dict[str, list[dict]] = {}
+    for caller in scanned:
+        by_import.setdefault(str(caller.get("import") or ""), []).append(caller)
+    danger_entries = [{"import": imp, "callers": items}
+                      for imp, items in by_import.items() if imp and items]
+    for danger in danger_entries:
         import_name = str(danger.get("import", ""))
         if ("libc", import_name) not in seen_functions:
             seen_functions.add(("libc", import_name))
@@ -357,11 +367,7 @@ def chains_from_facts(facts: dict, created_by: str = "recon-ida",
                 functions.append({"file": caller_file, "name": func, "status": "pending",
                                   "module": "code", "note": "IDA 调用者函数"})
             pseudo = str(caller.get("pseudocode", "") or "")
-            snippet = ""
-            for line in pseudo.splitlines():
-                if import_name.lower() in line.lower():
-                    snippet = line.strip()
-                    break
+            snippet = str(caller.get("snippet") or "").strip()
             if not snippet:
                 snippet = (pseudo.strip().splitlines()[0] if pseudo.strip()
                            else f"call {import_name}")
@@ -405,7 +411,8 @@ def chains_from_facts(facts: dict, created_by: str = "recon-ida",
                 "cveOverlap": [], "dedupKey": f"{key_prefix}:{func_ea}:{import_name}:{call_ea}",
                 "createdBy": created_by,
                 "notes": ("仅证明该函数调用了危险导入；参数来源、过滤、鉴权均未确认。"
-                          "需要 analysis 回溯或仿真。"),
+                          "需要 analysis 回溯或仿真。"
+                          "候选来源：" + str(caller.get("source") or "dangerous")),
             })
             if len(chains) >= max_chains:
                 break

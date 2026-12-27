@@ -117,6 +117,7 @@ CREATE TABLE IF NOT EXISTS chains (
   analysis_by TEXT DEFAULT '',
   confidence TEXT DEFAULT 'low',
   notes TEXT DEFAULT '',
+  local_analysis TEXT DEFAULT '{}',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   dedup_key TEXT
@@ -272,6 +273,9 @@ class Database:
         if "field_sources" not in chain_columns:
             # 每个字段最后是谁写的（judge/auth/analysis/...），冲突时据此合并
             self._conn.execute("ALTER TABLE chains ADD COLUMN field_sources TEXT DEFAULT '{}'")
+        if "local_analysis" not in chain_columns:
+            # G3 局部分析结论（G6 只据此做跨边界外部可控性，不重复本地推理）
+            self._conn.execute("ALTER TABLE chains ADD COLUMN local_analysis TEXT DEFAULT '{}'")
         metric_columns = {
             "turns": "INTEGER DEFAULT 0", "steps": "INTEGER DEFAULT 0",
             "tokens_in": "INTEGER DEFAULT 0", "tokens_out": "INTEGER DEFAULT 0",

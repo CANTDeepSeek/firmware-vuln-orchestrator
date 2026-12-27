@@ -41,6 +41,11 @@ import idaapi
 import idautils
 import idc
 
+try:  # imported as part of the app package (unit tests / engine)
+    from .ida_graph import reachable_eas as _graph_reachable
+except ImportError:  # executed as a standalone script inside IDA's Python
+    from ida_graph import reachable_eas as _graph_reachable
+
 
 DANGEROUS = re.compile(
     r"^(system|popen|_popen|execl|execlp|execle|execv|execvp|execve|WinExec|"
@@ -335,32 +340,8 @@ def _resolve_focus(facts: dict, focus: set[str]) -> dict:
 
 
 def _reachable_eas(facts: dict) -> set[str]:
-    """从 listen/accept（没有则 main）沿 callees 可达的函数地址集合。"""
-    funcs = {str(item.get("ea")): item for item in facts.get("functions") or []}
-    net = {ea for ea, item in funcs.items()
-           if str(item.get("name")).lstrip(".") in ("listen", "accept", "accept4")}
-    anchors: set[str] = set()
-    for ea in net:
-        anchors |= {str(x) for x in (funcs[ea].get("callers") or [])}
-    if not anchors:
-        for ea, item in funcs.items():
-            if str(item.get("name")).lstrip(".") in ("main", "_main"):
-                anchors.add(ea)
-    if not anchors:
-        return set()
-    callees: dict[str, list[str]] = {}
-    for ea, item in funcs.items():
-        for caller in item.get("callers") or []:
-            callees.setdefault(str(caller), []).append(ea)
-    seen = set(anchors)
-    stack = list(anchors)
-    while stack:
-        node = stack.pop()
-        for nxt in callees.get(node, []):
-            if nxt not in seen:
-                seen.add(nxt)
-                stack.append(nxt)
-    return seen
+    """纯逻辑见 app/ida_graph.py（含 tableReaders 间接调用边，便于单测）。"""
+    return _graph_reachable(facts)
 
 
 def _asm_for(ea: int, limit_lines: int = 400) -> str:

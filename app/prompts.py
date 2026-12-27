@@ -183,6 +183,16 @@ def schema_for(kind: str) -> str:
                           "severity": "info|low|medium|high", "refs": []}],
             "confidence": "low|medium|high",
         }, ensure_ascii=False, indent=2)
+    if kind in ("analysis.binary", "analysis.trace", "analysis.fix"):
+        # G3 局部分析：要求 chains[] 带 localAnalysis（G6 只做跨边界外部可控性）。
+        return SCHEMA_COMMON.replace(
+            '"chains": [{"dedupKey":',
+            '"chains": [{"localAnalysis": {"verdict": "local_triggerable|needs_external_input|local_safe|unknown", '
+            '"summary": "", "buffer": "", "lengthCheck": "", '
+            '"pendingExternalInputs": [{"name": "", "origin": "", "evidence": []}], '
+            '"evidence": []}, "dedupKey":',
+            1,
+        )
     if kind == "commander.review":
         # 指挥官值守必须给"决策"，不是只报数字：派什么活 / 推进哪个关卡 / 收什么口
         return json.dumps({

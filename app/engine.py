@@ -116,6 +116,64 @@ for _kind in ("recon.survey", "recon.artifacts", "recon.surface", "recon.cve",
 #   · 视图 view（把数据库状态组装成前端要的一大坨 JSON）
 #   · 只读端点（给代码浏览用的函数、文件、搜索、调用树、打标…）
 # ===========================================================================
+_LOCAL_VERDICT_ALIASES = {
+    "local_triggerable": "local_triggerable",
+    "locally_triggerable": "local_triggerable",
+    "triggerable": "local_triggerable",
+    "needs_external_input": "needs_external_input",
+    "needs-external-input": "needs_external_input",
+    "need_external_input": "needs_external_input",
+    "pending_external_input": "needs_external_input",
+    "local_safe": "local_safe",
+    "safe": "local_safe",
+    "not_triggerable": "local_safe",
+    "infeasible": "local_safe",
+    "unknown": "unknown",
+}
+
+
+def normalize_local_analysis(entry: dict) -> dict:
+    """G3 局部分析结论的兼容归一化（只留在 chain.local_analysis）。
+
+    Prompt 约定返回 ``chains[].localAnalysis``；旧模型/旧记录没有这个字段时
+    返回空 dict，让 G6 走旧链路（不强制新契约，不丢旧数据）。
+    """
+    if not isinstance(entry, dict):
+        return {}
+    raw = entry.get("localAnalysis")
+    if not isinstance(raw, dict):
+        raw = {}
+    # 兼容模型把字段写在 chain 顶层的旧式输出。
+    for key in ("localVerdict", "localSummary", "buffer", "lengthCheck",
+                "pendingExternalInputs"):
+        if key in entry and key not in raw:
+            raw[key] = entry[key]
+    if not isinstance(raw, dict) or not raw:
+        return {}
+    verdict = str(raw.get("verdict") or raw.get("localVerdict") or "").strip().lower()
+    verdict = _LOCAL_VERDICT_ALIASES.get(verdict, "unknown")
+    pending = raw.get("pendingExternalInputs")
+    if pending is None:
+        pending = []
+    if isinstance(pending, (str, dict)):
+        pending = [pending]
+    if not isinstance(pending, list):
+        pending = []
+    evidence = raw.get("evidence")
+    if isinstance(evidence, str):
+        evidence = [evidence]
+    if not isinstance(evidence, list):
+        evidence = []
+    return {
+        "verdict": verdict,
+        "summary": str(raw.get("summary") or "")[:800],
+        "buffer": str(raw.get("buffer") or "")[:800],
+        "lengthCheck": str(raw.get("lengthCheck") or "")[:800],
+        "pendingExternalInputs": pending[:20],
+        "evidence": evidence[:20],
+    }
+
+
 class Engine:
     def __init__(self, db, settings, runs_dir: str):
         # db: app/db.py 的封装（SQLite）；settings: 全局配置（模型/限额/开关）；
@@ -1873,8 +1931,10 @@ class Engine:
                                  "error": str(error)[:300]})
                 continue
             facts = exported.get("facts") or {}
+            max_chains = int((self.settings.limits or {}).get(
+                "maxSuspiciousChains", 500) or 500)
             res = ida_bridge.chains_from_facts(facts, created_by="recon-ida",
-                                               slug=item["slug"])
+                                               slug=item["slug"], max_chains=max_chains)
             now = now_iso()
             rows = []
             for fn in res.get("functions") or []:
@@ -2197,6 +2257,9 @@ class Engine:
             entry = chains_out[0]
         upd: dict = {"updated_at": now_iso()}
         if entry:
+            local = normalize_local_analysis(entry)
+            if local:
+                upd["local_analysis"] = local
             if entry.get("steps"):
                 upd["steps"] = entry["steps"]
             if entry.get("evidence") is not None:
@@ -2212,7 +2275,8 @@ class Engine:
             upd["analysis_by"] = str(entry.get("analysisBy") or "analysis-01")
         else:
             upd["analysis_by"] = "analysis-01"
-        self.db.update("chains", chain_id, upd, json_fields=("steps", "evidence", "emulation"))
+        self.db.update("chains", chain_id, upd,
+                       json_fields=("steps", "evidence", "emulation", "local_analysis"))
         final_steps = upd.get("steps") or chain.get("steps") or []
         for step in final_steps:
             if isinstance(step, dict) and step.get("fn") and step.get("file"):
@@ -3116,6 +3180,7 @@ class Engine:
             "confidence": row.get("confidence", "low"), "notes": row.get("notes", ""),
             "dedupKey": row.get("dedup_key", ""),
             "inputSource": row.get("source", "") or "",
+            "localAnalysis": parse_json(row.get("local_analysis"), {}) or {},
             "createdAt": row.get("created_at", ""), "updatedAt": row.get("updated_at", ""),
         }
 
