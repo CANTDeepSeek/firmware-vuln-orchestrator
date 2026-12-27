@@ -102,7 +102,7 @@ G3 已经判断本地代码会不会写坏（`chain.localAnalysis`）。你只�
 
 - `list_funcs`：`{"binary":"httpd","pattern":"setcfm","all":false}`，`binary:"*"` 跨所有 IDA facts；
 - `ida_func`：`{"binary":"httpd","name":"..."}` 或 `{"binary":"httpd","address":"0x..."}`；
-- `ida_xrefs`：`{"binary":"httpd","name":"...","kind":"all|callers|callees|table|data"}`；`table` 返回 `tableReaders`（函数指针表登记）；`{"binary":"*","string":"setcfm","kind":"strings"}` 跨二进制搜字符串；
+- `ida_xrefs`：`{"binary":"httpd","name":"...","kind":"all|callers|callees|table|data"}`；`table` 返回 `tableReaders`（函数指针表登记）；`{"binary":"*","string":"setcfm","kind":"strings"}` 跨二进制搜字符串；`kind:"data"` 也接受全局数据符号名（如 `byte_505BC`/`dword_xxx`），会返回该符号在伪代码/汇编里的读写行（`[write] main@...: byte_505BC = 0;` / `[read] ...`），不是只当函数名查；
 - `read_file`：`{"path":"etc_ro/nginx/nginx.conf","start":1,"end":80}`（≤80 行）；
 - `grep`：`{"pattern":"...","scope":"rootfs|docroot|rootfs 内相对目录"}`；
 - `elf_refs`：`{"name":"lighttpd"}`。

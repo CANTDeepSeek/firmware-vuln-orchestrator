@@ -133,7 +133,8 @@ DEFAULT_SETTINGS = {
             "wallSec": 1200,
             "maxProbesPerRound": 6,
             "maxConsecutiveNoNew": 3,
-            "maxIdaFunc": 60,
+            "maxIdaFunc": 120,
+            "contextChars": 120000,
         },
     },
     "limits": {

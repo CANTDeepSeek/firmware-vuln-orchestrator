@@ -250,6 +250,43 @@ def _find_fn(facts: dict, name: str = "", address: str = "") -> dict | None:
     return None
 
 
+def _data_symbol_refs(facts: dict, name: str) -> list[dict]:
+    """Find code references to a data symbol (byte_505BC, dword_..., etc).
+
+    ida_export currently stores per-function ``dataRefs`` = xrefs to the
+    function's own address, not a global data-symbol xref table.  For a
+    named global variable the usable static evidence is therefore the
+    symbol's occurrences in pseudocode/assembly.  Return exact lines so the
+    agent can distinguish a write (``= 0``) from a read/test.
+    """
+    symbol = str(name or "").strip()
+    if not symbol:
+        return []
+    token = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(symbol) + r"(?![A-Za-z0-9_])")
+    write = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(symbol)
+                       + r"\s*(?:=(?!=)|\+=|-=|\|=|&=|\^=|\+\+|--)")
+    hits: list[dict] = []
+    for fn in facts.get("functions") or []:
+        for field in ("pseudocode", "asm"):
+            text = str(fn.get(field) or "")
+            if not text or not token.search(text):
+                continue
+            for lineno, line in enumerate(text.splitlines(), 1):
+                if not token.search(line):
+                    continue
+                hits.append({
+                    "fn": str(fn.get("name") or ""),
+                    "ea": str(fn.get("ea") or ""),
+                    "field": field,
+                    "line": lineno,
+                    "role": "write" if write.search(line) else "read",
+                    "text": line.strip()[:500],
+                })
+                if len(hits) >= 60:
+                    return hits
+    return hits
+
+
 def _is_all_binary(binary: str) -> bool:
     """Allow ``binary="*"`` for cross-binary searches."""
     return str(binary or "").strip().lower() in ("*", "all", "all-binaries", "all_binaries")
@@ -424,6 +461,24 @@ def _ida_xrefs(settings, runs_dir: str, eid: str, sliced: dict, args: dict) -> d
     address = str(args.get("address") or "")
     fn = _find_fn(facts, name, address)
     if not fn:
+        if kind in ("data", "datarefs", "data_refs", "all", "edges", "xrefs"):
+            data_hits = _data_symbol_refs(facts, name)
+            if data_hits:
+                return {
+                    "status": "ok", "binary": _binary_name(item),
+                    "slug": item.get("slug"), "kind": "data-symbol",
+                    "symbol": name, "hits": data_hits,
+                    "hitCount": len(data_hits),
+                    "text": "\n".join(
+                        "[%s] %s@%s (%s:%d): %s"
+                        % (h["role"], h["fn"], h["ea"], h["field"],
+                           h["line"], h["text"])
+                        for h in data_hits),
+                }
+            if kind in ("data", "datarefs", "data_refs"):
+                return {"status": "error",
+                        "error": "数据符号无代码引用: %s" % (name or address),
+                        "text": ""}
         return {"status": "error", "error": "函数不存在: %s" % (name or address), "text": ""}
     callers = []
     for ea in fn.get("callers") or []:

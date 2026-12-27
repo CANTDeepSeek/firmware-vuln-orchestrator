@@ -426,7 +426,8 @@ def verify_chain(settings, eid: str, target: dict, chain: dict, sliced: dict,
     res = llm.run_task(
         settings, "analysis.controllability", "controllability", ctx,
         lambda: fallback_out, schema=TraceOut,
-        limit=60000 if closure is not None else 30000,
+        limit=int(loop_cfg(settings).get("contextChars") or 120000)
+        if closure is not None else 30000,
         meta={"eid": eid, "taskId": str(chain.get("id") or "")},
     )
     if not isinstance(res, dict):
@@ -451,7 +452,8 @@ def loop_cfg(settings) -> dict:
         "wallSec": num("wallSec", 600, 1),
         "maxProbesPerRound": num("maxProbesPerRound", 6, 1),
         "maxConsecutiveNoNew": num("maxConsecutiveNoNew", 3, 1),
-        "maxIdaFunc": num("maxIdaFunc", 40, 0),
+        "maxIdaFunc": num("maxIdaFunc", 120, 0),
+        "contextChars": num("contextChars", 120000, 20000),
     }
 
 
@@ -469,6 +471,34 @@ def _g6_focus(loop: dict) -> dict:
                 "message": "externalReachable=yes 且 controllable=yes，只剩 authStage=unknown；"
                            "本轮 roundGoal 与 probes 只能查鉴权/认证前-认证后，不要重开其他问题。"}
     return {}
+
+
+def _state_progress_sig(loop: dict) -> str:
+    """G6 实质进展的签名：metrics 值 / callChain 状态与证据 / openQuestions 状态。
+
+    旧逻辑只用“探针结果是否是新 hash”判断进展；模型用 read_evidence 复核旧
+    证据、同时把 callChain 从 open 改成 proven 时会被误判为 noNewEvidence。
+    """
+    metrics = loop.get("metrics") if isinstance(loop.get("metrics"), dict) else {}
+    mvals = {}
+    for key in ("externalReachable", "controllable", "authStage"):
+        item = metrics.get(key)
+        mvals[key] = str(item.get("value") if isinstance(item, dict) else item or "unknown")
+    chain = []
+    for h in loop.get("callChain") or []:
+        if not isinstance(h, dict):
+            continue
+        ev = tuple(str(x) for x in (h.get("evidence") or []) if isinstance(x, (str, int, float)))
+        chain.append((str(h.get("id") or ""), str(h.get("status") or ""), ev))
+    chain.sort(key=lambda x: x[0])
+    questions = []
+    for q in loop.get("openQuestions") or []:
+        if not isinstance(q, dict):
+            continue
+        questions.append((str(q.get("id") or ""), str(q.get("status") or "")))
+    questions.sort(key=lambda x: x[0])
+    return json.dumps({"metrics": mvals, "callChain": chain,
+                       "openQuestions": questions}, ensure_ascii=False, sort_keys=True)
 
 
 def _loop_public(loop: dict) -> dict:
@@ -713,6 +743,7 @@ def _run_loop(settings, eid: str, target: dict, chain: dict, sliced: dict,
         loop["updatedEpoch"] = time.time()
         extra_text = _loop_text(closure, loop)
         loop_ctx = _loop_public(loop)
+        state_sig = _state_progress_sig(loop)
         res = verify_chain(
             settings, eid, target, chain, sliced,
             closure=closure, loop=loop_ctx,
@@ -722,6 +753,7 @@ def _run_loop(settings, eid: str, target: dict, chain: dict, sliced: dict,
         last_res = res
         _merge_leads(loop, res)
         _merge_round_state(loop, res)
+        state_changed = _state_progress_sig(loop) != state_sig
         metrics_open = (bool(loop.get("metrics"))
                         and not _metrics_resolved(loop.get("metrics")))
         if bool(res.get("done", True)) and not (metrics_open and not last_round):
@@ -762,7 +794,7 @@ def _run_loop(settings, eid: str, target: dict, chain: dict, sliced: dict,
             reason = "noValidProbes" if not probes else "duplicateOrBudget"
             # 不因模型重复提出旧探针就立刻判死：给它一次纠错机会，在下一轮把
             # “这些探针都试过，答案在 evidenceIndex”明确告诉它（最多 maxConsecutiveNoNew 次）。
-            new_no = int(loop.get("noNewRounds") or 0) + 1
+            new_no = 0 if state_changed else int(loop.get("noNewRounds") or 0) + 1
             if not last_round and new_no < cfg["maxConsecutiveNoNew"]:
                 shown = []
                 for pp in probes[:cfg["maxProbesPerRound"]]:
@@ -837,7 +869,8 @@ def _run_loop(settings, eid: str, target: dict, chain: dict, sliced: dict,
                 loop["idaFuncUsed"] = int(loop.get("idaFuncUsed") or 0) + 1
 
         loop["lastProbeIds"] = new_probe_ids
-        loop["noNewRounds"] = 0 if any_new else int(loop.get("noNewRounds") or 0) + 1
+        progress = any_new or state_changed
+        loop["noNewRounds"] = 0 if progress else int(loop.get("noNewRounds") or 0) + 1
         loop["round"] = round_no + 1
         loop["elapsedMs"] = int((base_elapsed + (time.monotonic() - t0)) * 1000)
         loop["updatedAt"] = _now()
@@ -847,7 +880,7 @@ def _run_loop(settings, eid: str, target: dict, chain: dict, sliced: dict,
             "title": str(chain.get("title") or ""), "at": _now(),
         }, merge=False)
 
-        if (not any_new
+        if (not progress
                 and int(loop.get("noNewRounds") or 0) >= cfg["maxConsecutiveNoNew"]):
             final = _unknown_stop(res, "noNewEvidence", loop, sliced,
                                   _loop_text(closure, loop))

@@ -217,6 +217,28 @@ def case_probes(chk: Checker) -> None:
         chk.ok(r7.get("status") == "ok"
                and any(h.get("fn") == "sub_42378" for h in r7.get("hits") or []),
                "probe ida_xrefs string: 跨二进制找字符串注册点")
+        # 数据符号（全局变量）不是函数：kind=data 必须返回伪代码/汇编里的读写行。
+        facts_path = os.path.join(work, "runs", "e", "ida", "bin_httpd", "ida-facts.json")
+        with open(facts_path, encoding="utf-8") as fh:
+            facts = json.load(fh)
+        facts["functions"].append({
+            "name": "main", "ea": "0x10000", "size": 64,
+            "callers": [], "dataRefs": [],
+            "pseudocode": ("byte_505BC = 0;\n"
+                           "if ( buf[1] == 240 && byte_505BC == 1 )\n"
+                           "    return sub_24D70();"),
+        })
+        with open(facts_path, "w", encoding="utf-8") as fh:
+            json.dump(facts, fh, ensure_ascii=False)
+        r8 = g6_probes.execute_probe(
+            settings, "e", os.path.join(work, "runs"), target, sliced,
+            {"op": "ida_xrefs", "args": {
+                "binary": "httpd", "name": "byte_505BC", "kind": "data"}})
+        chk.ok(r8.get("status") == "ok"
+               and any(h.get("fn") == "main" and h.get("role") == "write"
+                       and "byte_505BC = 0" in h.get("text", "")
+                       for h in r8.get("hits") or []),
+               "probe ida_xrefs data: 按数据符号名返回 main 里的写行")
         probe_ev = ida_verify._finalize(
             {"verdict": "triggerable", "confidence": "high",
              "evidence": ["formSetCfm@0x44a0c"],
@@ -326,7 +348,8 @@ def case_gate_done_contract(chk: Checker) -> None:
         "evidenceVerified": True}), "heuristics: running 的旧 verdict 不能提分")
     defaults = ida_verify.loop_cfg(Settings(os.path.join(tempfile.gettempdir(), "g6-missing-settings.json")))
     chk.ok(defaults["enabled"] is True and defaults["maxRounds"] >= 8
-           and defaults["maxProbes"] >= 40 and defaults["maxIdaFunc"] >= 24,
+           and defaults["maxProbes"] >= 40 and defaults["maxIdaFunc"] >= 24
+           and defaults["contextChars"] >= 100000,
            "loop: 默认启用并给 agent 足够调查预算")
 
 
@@ -437,6 +460,12 @@ def case_g6_state_contract(chk: Checker) -> None:
            "G6 state: reachable=yes + controllable=yes + auth unknown → auth_only focus")
     chk.ok(not ida_verify._loop_public(loop).get("focus"),
            "G6 state: 指标都确定后不再强制 auth_only")
+    open_loop = dict(loop, callChain=[{"id": "H1", "status": "open", "evidence": []}])
+    proven_loop = dict(loop, callChain=[{"id": "H1", "status": "proven",
+                                          "evidence": ["strcpy(...)"]}])
+    chk.ok(ida_verify._state_progress_sig(open_loop) !=
+           ida_verify._state_progress_sig(proven_loop),
+           "G6 state: callChain open→proven 算实质进展（不被 noNewEvidence 误杀）")
 
 
 def main() -> int:
