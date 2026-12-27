@@ -4,7 +4,7 @@
 模型层用 **LangChain**（`BaseChatModel` / `ChatPromptTemplate` / `with_structured_output(Pydantic)` / `JsonOutputParser`）；
 评分、封顶、关卡、去重、审计等确定性内核沿用原版规则，模型碰不到。
 
-版本更新：[CHANGELOG.md](CHANGELOG.md)（当前 **v2**：G1/G3/G6 职责分层、G3 成本优化、G6 状态化上下文与三指标）。
+版本更新：[CHANGELOG.md](CHANGELOG.md)（当前 **v3**：G6 数据符号 xref、放大预算/上下文、G7 handoff 交接）。
 
 需求与验收清单见 [`docs/开发需求清单.md`](docs/开发需求清单.md)。
 

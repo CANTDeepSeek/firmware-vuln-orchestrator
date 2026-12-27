@@ -1,5 +1,55 @@
 # Changelog
 
+## v3 — 2026-12-27
+
+**G6 数据符号 xref · 放大上下文/反编译预算 · state 进展防误杀 · G7 handoff 交接**
+
+基线：`v2`（`6a84bcd`）。本版把 G6 静态阶段收口到“可交 G7”，不再为了运行时默认值把轮次耗光。
+
+### G6 数据符号 xref
+
+- `ida_xrefs kind=data` 现在接受全局数据符号名（`byte_505BC`、`dword_xxx` 等），
+  在伪代码/汇编中返回读/写行与 `role=write|read`；
+- 实际 AX53 facts 上验证：
+  - `[write] main@0x262dc: byte_505BC = 0;`
+  - `[read] sub_24940: if ( buf[1] == 240 && byte_505BC == 1 )`
+- 修复前 `kind=data` 把数据名当函数查，报 `函数不存在: byte_505BC`。
+
+### G6 预算与上下文
+
+- `maxIdaFunc` 默认 60 → **120**（runtime 默认 + `settings.json`）；
+- 新增 `g6.loop.contextChars`，默认 **120,000**（G6 原来固定 60,000 字符）；
+  上下文裁剪时 `idaSlices` 不再被截成 preview；
+- `noNewEvidence` 现在把“状态实质进展”也算进展：
+  `metrics` 值 / `callChain` 状态与证据 / `openQuestions` 状态变化会重置
+  `noNewRounds`；用 `read_evidence` 复核旧证据不再被误判为无进展。
+
+### G6 → G7 handoff
+
+- G6 输出新增 `handoffReady` / `handoffWhy`；
+- 只要 `callChain` 从外部入口到 sink 已经连贯（允许 1~2 个 open 假设留给 G7），
+  最后一轮设 `handoffReady=true`，loop 提前停止，`stopReason=handoff`；
+- **`handoffReady` 不等于 `verdict=triggerable`**：`verdict` 仍按 metrics 严格推导，
+  通常为 `unknown`；G7 动态验证通过才算真正 verified；
+- 保护：必须有非空 `callChain` 且至少一条 proven 跳；`reachable/controllable=no` 不允许交接。
+
+### 实测（AX53 `tdpServer` / CVE-2025-15608 单链）
+
+- 只测 `chn_be26e5d7eb5df674`（`strcpy() ← sub_2B3F8`），58 条候选中只送这 1 条；
+- G3 找到 `strcpy(s_1[64], *(v29+16))` 无长度检查；
+- G6 24 轮后最终确认：
+  - `handoffReady=true`
+  - `verdict=unknown`，`confidence=medium`
+  - `controllable=yes`、`authStage=pre-auth`、`externalReachable=unknown`
+  - 交 G7 的假设：`onemesh.onemesh.role` 运行时为 master/slave、无其它
+    `byte_505BC` 间接置 1、768/1024 字节长度预算可放下 9 个必需字段；
+- 本版**未做**动态验证。
+
+### 测试
+
+- 新增 data-symbol xref 回归、handoffReady 交接/拒绝、loop handoff 提前停止、
+  state-progress signature 测试；`tests/run_all.py` 8 个套件全部 PASS。
+
 ## v2 — 2026-12-27
 
 **G1/G3/G6 职责分层 · G3 成本优化 · G6 状态化上下文与三指标**
@@ -80,3 +130,8 @@
 - 新增 `tests/test_g1_g3_scope.py`：G1 candidates、reachable tableReaders、G3 local contract、prefilter、batch plan。
 - 扩展 `tests/test_g6_loop.py`：state metrics/callChain/openQuestions、verdict 推导、evidenceIndex、auth_only focus。
 - `tests/run_all.py` 当前 8 个套件全部 PASS。
+
+## v1 — 2026-12-27
+
+初始基线（`4f5b615` Initial commit）：Oracle LangGraph 固件漏洞分析编排平台
+初始上传版本。此标签是回溯标记的历史里程碑；后续 G1/G3/G6 重构从 v2 开始。
