@@ -34,6 +34,7 @@ G3 已经判断本地代码会不会写坏（`chain.localAnalysis`）。你只�
   - `callChain`：目前从外部到 sink 的调用链（每条边有 id / status / evidence）；
   - `openQuestions`：尚未解决的问题（已解决的已经从列表里移除）；
 - `loop.focus`：若 `mode == "auth_only"`，说明 externalReachable=yes 且 controllable=yes，只剩 authStage 未定。此时本轮 `roundGoal` 和 `probes` **只能查认证相关**（例如 R7WebsSecurityHandler 的返回/302 是否真正阻断、免鉴权分支条件），不要重开可达性或长度问题；
+- `loop.warnings`：如果非空，说明上轮提的探针已被拒绝（重复/无效）；**不要再提相同 (op,args)**，先看 `loop.evidenceIndex` 对应结果，直接更新状态或换一个未试过的新探针；
 - `probeResults`：**上一轮**探针返回的原文（不是全部历史）；
 - `loop.evidenceIndex`：**所有早期探针的证据卡**（probeId、op/args、status、≤400字摘录）。下一轮先看它：已经查过的结果就在里面，别因为 `probeResults` 只剩上一轮就以为没查过；需要全文用 `read_evidence` 取回；
 - `newLeads` / `tried`：新线索与已试过的探针；

@@ -486,6 +486,7 @@ def _loop_public(loop: dict) -> dict:
         "lastRound": bool(loop.get("round", 1) >= loop.get("maxRounds", 3)),
         "roundGoal": str(loop.get("roundGoal") or ""),
         "focus": _g6_focus(loop),
+        "warnings": list(loop.get("warnings") or []),
         "state": {
             "metrics": loop.get("metrics") or {},
             "callChain": loop.get("callChain") or [],
@@ -578,6 +579,7 @@ def _new_loop(cfg: dict) -> dict:
         "openQuestions": [],
         "roundGoal": "",
         "lastProbeIds": [],
+        "warnings": [],
         "leads": [],
         "stopReason": "",
         "idaFuncUsed": 0,
@@ -758,9 +760,35 @@ def _run_loop(settings, eid: str, target: dict, chain: dict, sliced: dict,
             tried.add(key)
         if not accepted:
             reason = "noValidProbes" if not probes else "duplicateOrBudget"
+            # 不因模型重复提出旧探针就立刻判死：给它一次纠错机会，在下一轮把
+            # “这些探针都试过，答案在 evidenceIndex”明确告诉它（最多 maxConsecutiveNoNew 次）。
+            new_no = int(loop.get("noNewRounds") or 0) + 1
+            if not last_round and new_no < cfg["maxConsecutiveNoNew"]:
+                shown = []
+                for pp in probes[:cfg["maxProbesPerRound"]]:
+                    if isinstance(pp, dict):
+                        shown.append("%s %s" % (pp.get("op"), json.dumps(pp.get("args") or {},
+                                                                            ensure_ascii=False)))
+                loop["warnings"] = [
+                    "上轮你提出的探针都已经试过或无效：%s。"
+                    "不要再次提出相同 (op,args)；结果已经在 loop.evidenceIndex 里（需要全文用 read_evidence 查对应 probeId）。"
+                    "请直接根据 evidenceIndex 更新 metrics/callChain/openQuestions，或只提出未试过的新探针。"
+                    % ("、".join(shown[:6]) or "无")
+                ]
+                loop["noNewRounds"] = new_no
+                loop["round"] = round_no + 1
+                loop["elapsedMs"] = int((base_elapsed + (time.monotonic() - t0)) * 1000)
+                loop["updatedAt"] = _now()
+                loop["updatedEpoch"] = time.time()
+                store_record(runs_dir, eid, chain_id, {
+                    "state": "running", "done": False, "loop": loop,
+                    "title": str(chain.get("title") or ""), "at": _now(),
+                }, merge=False)
+                continue
             final = _unknown_stop(res, reason, loop, sliced, extra_text)
             return _finish_loop(final, loop, sliced, extra_text, reason)
 
+        loop["warnings"] = []
         any_new = False
         new_probe_ids: list[str] = []
         for probe in accepted:
