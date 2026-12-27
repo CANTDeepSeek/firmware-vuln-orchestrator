@@ -432,6 +432,11 @@ def case_g6_state_contract(chk: Checker) -> None:
     chk.ok(ida_verify._metrics_resolved(metrics_yes)
            and not ida_verify._metrics_resolved(unk["metrics"]),
            "G6 state: metrics resolved 判定正确")
+    focus_loop = dict(loop, metrics=unk["metrics"])
+    chk.ok((ida_verify._loop_public(focus_loop).get("focus") or {}).get("mode") == "auth_only",
+           "G6 state: reachable=yes + controllable=yes + auth unknown → auth_only focus")
+    chk.ok(not ida_verify._loop_public(loop).get("focus"),
+           "G6 state: 指标都确定后不再强制 auth_only")
 
 
 def main() -> int:

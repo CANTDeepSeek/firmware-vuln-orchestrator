@@ -455,6 +455,22 @@ def loop_cfg(settings) -> dict:
     }
 
 
+def _g6_focus(loop: dict) -> dict:
+    """当可达/可控都 yes 但 auth 未定时，剩余轮次只准查认证。"""
+    metrics = loop.get("metrics") if isinstance(loop.get("metrics"), dict) else {}
+    def val(key: str) -> str:
+        item = metrics.get(key)
+        if isinstance(item, dict):
+            return str(item.get("value") or "unknown")
+        return str(item or "unknown")
+    if val("externalReachable") == "yes" and val("controllable") == "yes" \
+            and val("authStage") == "unknown":
+        return {"mode": "auth_only",
+                "message": "externalReachable=yes 且 controllable=yes，只剩 authStage=unknown；"
+                           "本轮 roundGoal 与 probes 只能查鉴权/认证前-认证后，不要重开其他问题。"}
+    return {}
+
+
 def _loop_public(loop: dict) -> dict:
     """Compact per-round state card sent to the LLM (no full probe texts here)."""
     return {
@@ -469,6 +485,7 @@ def _loop_public(loop: dict) -> dict:
         "maxIdaFunc": int(loop.get("maxIdaFunc") or 0),
         "lastRound": bool(loop.get("round", 1) >= loop.get("maxRounds", 3)),
         "roundGoal": str(loop.get("roundGoal") or ""),
+        "focus": _g6_focus(loop),
         "state": {
             "metrics": loop.get("metrics") or {},
             "callChain": loop.get("callChain") or [],

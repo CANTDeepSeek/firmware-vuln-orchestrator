@@ -128,12 +128,12 @@ DEFAULT_SETTINGS = {
         "maxAutoFocus": 20,
         "loop": {
             "enabled": True,
-            "maxRounds": 16,
-            "maxProbes": 80,
-            "wallSec": 600,
+            "maxRounds": 24,
+            "maxProbes": 120,
+            "wallSec": 1200,
             "maxProbesPerRound": 6,
             "maxConsecutiveNoNew": 3,
-            "maxIdaFunc": 40,
+            "maxIdaFunc": 60,
         },
     },
     "limits": {

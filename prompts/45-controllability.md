@@ -33,6 +33,7 @@ G3 已经判断本地代码会不会写坏（`chain.localAnalysis`）。你只�
   - `metrics`：三项指标当前值；
   - `callChain`：目前从外部到 sink 的调用链（每条边有 id / status / evidence）；
   - `openQuestions`：尚未解决的问题（已解决的已经从列表里移除）；
+- `loop.focus`：若 `mode == "auth_only"`，说明 externalReachable=yes 且 controllable=yes，只剩 authStage 未定。此时本轮 `roundGoal` 和 `probes` **只能查认证相关**（例如 R7WebsSecurityHandler 的返回/302 是否真正阻断、免鉴权分支条件），不要重开可达性或长度问题；
 - `probeResults`：**上一轮**探针返回的原文（不是全部历史）；
 - `loop.evidenceIndex`：**所有早期探针的证据卡**（probeId、op/args、status、≤400字摘录）。下一轮先看它：已经查过的结果就在里面，别因为 `probeResults` 只剩上一轮就以为没查过；需要全文用 `read_evidence` 取回；
 - `newLeads` / `tried`：新线索与已试过的探针；
@@ -111,6 +112,7 @@ G3 已经判断本地代码会不会写坏（`chain.localAnalysis`）。你只�
 ## 推进与停止
 
 - 每轮先看 `loop.state` 的 openQuestions/metrics，把本轮 `roundGoal` 定在一个或两个最关键的未决 Q 上；
+- `loop.focus.mode == "auth_only"` 时，本轮只解决 `authStage`，其余问题标 blocked 留到之后；
 - 只要还有 `unknown` 的指标，就 `done=false`，在 `probes` 里给出下一步要查什么；不要在同一轮结束；
 - `done=true` 的条件：三项指标都不是 `unknown`。`done=true` 时 `probes` 为空；
 - `loop.lastRound=true`（轮次用完）时不要派探针，按现有证据给指标和 openQuestions（未证完就保留 unknown）；
