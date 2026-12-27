@@ -164,6 +164,11 @@ def normalize_local_analysis(entry: dict) -> dict:
         evidence = [evidence]
     if not isinstance(evidence, list):
         evidence = []
+    call_chain = raw.get("localCallChain") or raw.get("localChain") or []
+    if isinstance(call_chain, (str, dict)):
+        call_chain = [call_chain]
+    if not isinstance(call_chain, list):
+        call_chain = []
     return {
         "verdict": verdict,
         "summary": str(raw.get("summary") or "")[:800],
@@ -171,6 +176,7 @@ def normalize_local_analysis(entry: dict) -> dict:
         "lengthCheck": str(raw.get("lengthCheck") or "")[:800],
         "pendingExternalInputs": pending[:20],
         "evidence": evidence[:20],
+        "localCallChain": call_chain[:30],
     }
 
 

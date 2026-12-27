@@ -189,6 +189,7 @@ def schema_for(kind: str) -> str:
             '"chains": [{"dedupKey":',
             '"chains": [{"localAnalysis": {"verdict": "local_triggerable|needs_external_input|local_safe|unknown", '
             '"summary": "", "buffer": "", "lengthCheck": "", '
+            '"localCallChain": [{"fn": "", "file": "", "line": 0, "note": ""}], '
             '"pendingExternalInputs": [{"name": "", "origin": "", "evidence": []}], '
             '"evidence": []}, "dedupKey":',
             1,

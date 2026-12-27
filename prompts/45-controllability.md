@@ -15,7 +15,7 @@ G3 已经在本地判断：这个危险调用在里面会不会写坏（缓冲�
 
 ## 和 G3 的分工（硬性）
 
-- **不要重做**本地缓冲区大小、长度检查、局部变量传播的分析；直接引用 `localAnalysis.buffer` / `lengthCheck` / `pendingExternalInputs`。
+- **不要重做**本地缓冲区大小、长度检查、局部变量传播的分析；直接引用 `localAnalysis.buffer` / `lengthCheck` / `pendingExternalInputs`。`localAnalysis.localCallChain` 是 G3 已经串好的同文件/同二进制调用链，把它当作已知起点，只补边界外那一段。
 - 只看边界之外：HTTP 路由、webEntry、服务器配置、CGI 环境变量、跨文件调用者、函数指针注册表、跨二进制/跨进程、鉴权位置。
 - 如果 `localAnalysis.verdict == local_safe`：没有外部输入可救，直接 `not_triggerable`（`gaps: []`）。
 - 如果 `localAnalysis.verdict == needs_external_input` 且外部输入确实可控、跨边界路径证据完整 → `triggerable`。
@@ -24,7 +24,7 @@ G3 已经在本地判断：这个危险调用在里面会不会写坏（缓冲�
 
 ## 上下文里有什么
 
-- `chain.localAnalysis`：G3 留下的 `{verdict, summary, buffer, lengthCheck, pendingExternalInputs, evidence}`；
+- `chain.localAnalysis`：G3 留下的 `{verdict, summary, localCallChain, buffer, lengthCheck, pendingExternalInputs, evidence}`；
 - `chain` / `sourceSlices` / `idaSlices` / `webEntry` / `closure`：初始材料，**是起点不是上限**；
 - `loop`：轮次、已用探针、剩余预算、已确认的 hops、gaps、`newLeads`；
 - `probeResults`：之前调用工具得到的原文。

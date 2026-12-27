@@ -84,6 +84,12 @@ def case_g3_local_contract(chk: Checker) -> None:
         "summary": "s 是 64 字节栈缓冲，sprintf 的 %s 来自形参 a1，无长度检查",
         "buffer": "char s[64]",
         "lengthCheck": "missing",
+        "localCallChain": [
+            {"fn": "formSetCfm", "file": "bin/httpd", "line": 0,
+             "note": "funcpara1 -> sub_4EC58(a1)"},
+            {"fn": "sub_4EC58", "file": "bin/httpd", "line": 0,
+             "note": "sprintf(s, \"%s.list%d\", a1, v11)"},
+        ],
         "pendingExternalInputs": [{"name": "funcpara1", "origin": "a1 → sub_4EC58 → sprintf"}],
         "evidence": ["sprintf(s, format: \"%s.list%d\", a1, v11);"],
     }
@@ -91,6 +97,9 @@ def case_g3_local_contract(chk: Checker) -> None:
     chk.ok(norm.get("verdict") == "needs_external_input"
            and norm.get("pendingExternalInputs")[0]["name"] == "funcpara1",
            "G3 normalize_local_analysis: 读取 localAnalysis 契约")
+    chk.ok([x.get("fn") for x in norm.get("localCallChain") or []]
+           == ["formSetCfm", "sub_4EC58"],
+           "G3 normalize_local_analysis: 同文件调用链 localCallChain 保留")
     chk.ok(normalize_local_analysis({"localAnalysis": {"verdict": "local_safe"}})["verdict"]
            == "local_safe", "G3 normalize_local_analysis: local_safe 保留")
     chk.ok(normalize_local_analysis({"localVerdict": "needs_external_input",
@@ -147,6 +156,9 @@ def case_g3_g6_scope(chk: Checker) -> None:
         chk.ok("localAnalysis" in p40 and "pendingExternalInputs" in p40
                and "不是" in p40 and "G6" in p40,
                "G3 prompt: 写入局部契约 + G6 分工")
+        chk.ok("同文件" in p40 and "upstreamPseudocode" in p40
+               and "localCallChain" in p40,
+               "G3 prompt: 允许同一文件/同二进制内跨函数追调用链并写 localCallChain")
         chk.ok("localAnalysis" in p45 and "pendingExternalInputs" in p45
                and "不要重做" in p45,
                "G6 prompt: 只做跨边界 + 引用 localAnalysis")
