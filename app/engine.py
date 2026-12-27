@@ -3043,7 +3043,15 @@ class Engine:
                     total = float(score.get("total") or 0)
                 except (TypeError, ValueError):
                     total = 0.0
-            if impact < min_score:
+            # G3 已经判定“本地写坏成立、只差外部输入”的链，不能因为 G4 的
+            # 关键词化 impact 分不够就被挡在 G6 外；localAnalysis 是 G6 的
+            # 直接入口条件之一。local_safe 的链不需要再去跨边界验证。
+            local = parse_json(row.get("local_analysis"), {}) or {}
+            local_verdict = str((local or {}).get("verdict") or "")
+            if local_verdict == "local_safe":
+                continue
+            if impact < min_score and local_verdict not in (
+                    "needs_external_input", "local_triggerable"):
                 continue
             picked.append((impact, total, row))
         picked.sort(key=lambda item: (-item[0], -item[1],

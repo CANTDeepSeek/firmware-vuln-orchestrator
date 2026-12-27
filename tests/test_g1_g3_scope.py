@@ -13,6 +13,7 @@ from app import ida_bridge, ida_graph, ida_verify, prompts  # noqa: E402
 from app.db import Database  # noqa: E402
 from app.engine import Engine, normalize_local_analysis  # noqa: E402
 from app.llm import ChainOut  # noqa: E402
+from app.runtime import Settings  # noqa: E402
 
 
 def _facts():
@@ -135,6 +136,13 @@ def case_g3_g6_scope(chk: Checker) -> None:
         view = Engine._chain_view(None, row)
         chk.ok((view.get("localAnalysis") or {}).get("verdict") == "needs_external_input",
                "G3→API: _chain_view 暴露 localAnalysis")
+        db.update("chains", "chn_test",
+                  {"score": {"impact": {"score": 10}, "total": 10}}, json_fields=("score",))
+        eng = Engine(db, Settings(os.path.join(work, "settings.json")),
+                     os.path.join(work, "runs"))
+        eligible = eng._g6_eligible_chains("e")
+        chk.ok(any(c["id"] == "chn_test" for c in eligible),
+               "G6 入选: G3 needs_external_input 可越过 G4 低 impact 分进入 G6")
 
         chain = dict(row)
         sliced = {"kind": "ida", "pseudocode": "char s[64];\nint x=1;", "binary": "httpd"}
